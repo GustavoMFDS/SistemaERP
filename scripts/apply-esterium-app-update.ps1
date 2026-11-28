@@ -15,6 +15,7 @@ param(
     [string]$TrustedPublisherThumbprint = '',
     [string]$ApprovedInstalledManifestSHA256='',
     [string]$TrustedInstalledPublisherThumbprint='',
+    [string]$SyntheticReceiptDir='',
     [switch]$UnsignedDisposableCIFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -93,7 +94,7 @@ $planArgs = @{
     BackupDir=$BackupDir
     ExternalBackupDir=$ExternalBackupDir
 }
-if ($ApprovedInstalledManifestSHA256 -or $TrustedInstalledPublisherThumbprint) {
+if (-not $UnsignedDisposableCIFixture -and ($ApprovedInstalledManifestSHA256 -or $TrustedInstalledPublisherThumbprint)) {
     $planArgs.ApprovedInstalledManifestSHA256=$ApprovedInstalledManifestSHA256
     $planArgs.TrustedInstalledPublisherThumbprint=$TrustedInstalledPublisherThumbprint
 }
@@ -123,6 +124,13 @@ foreach ($file in $newSQL) {
 # Activated installations bind their receipt to the installed manifest.
 # Do not silently leave a stale receipt after the bundle swap.
 $receiptRoot=Join-Path $env:ProgramData 'Esterium\Installation'
+if ($SyntheticReceiptDir) {
+    if (-not $UnsignedDisposableCIFixture) { throw 'Synthetic receipt location is restricted to hosted upgrade fixtures.' }
+    $receiptRoot=[IO.Path]::GetFullPath($SyntheticReceiptDir).TrimEnd('\')
+    $fixtureRoot=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')
+    if (-not $receiptRoot.StartsWith($fixtureRoot+'\',[StringComparison]::OrdinalIgnoreCase) -or
+        $receiptRoot.Substring($fixtureRoot.Length+1) -notmatch '^esterium-upgrade-fixture-[a-f0-9]{32}\\receipt$') { throw 'Unexpected synthetic receipt location.' }
+}
 $receiptPath=Join-Path $receiptRoot 'installation-ready.json'
 $pendingPath=Join-Path $receiptRoot 'app-update-pending.json'
 $receiptBytes=$null
@@ -143,6 +151,8 @@ function Assert-ProtectedReceipt([string]$Path) {
 function Write-NewUpdateRecord([string]$Path,[byte[]]$Bytes) {
     $stream=[IO.File]::Open($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
     try { $stream.Write($Bytes,0,$Bytes.Length);$stream.Flush($true) } finally { $stream.Dispose() }
+    & icacls.exe $Path '/setowner' '*S-1-5-32-544' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set protected record owner.' }
 }
 function Replace-UpdateReceipt([byte[]]$Bytes) {
     $temp=Join-Path $receiptRoot ('.app-update-receipt-'+[Guid]::NewGuid().ToString('N')+'.tmp')
@@ -155,16 +165,18 @@ function Replace-UpdateReceipt([byte[]]$Bytes) {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
     }
 }
-if (-not $UnsignedDisposableCIFixture -and (Test-Path -LiteralPath $receiptRoot)) {
-    foreach ($path in @((Join-Path $env:ProgramData 'Esterium'),$receiptRoot,$receiptPath)) {
+if ((-not $UnsignedDisposableCIFixture -or $SyntheticReceiptDir) -and (Test-Path -LiteralPath $receiptRoot)) {
+    $receiptParent=Split-Path -Parent $receiptRoot
+    foreach ($path in @($receiptParent,$receiptRoot,$receiptPath)) {
         if (((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Activation receipt ancestor is a reparse point.' }
     }
     Assert-ProtectedReceipt $receiptRoot
     Assert-ProtectedReceipt $receiptPath
     if ((Test-Path -LiteralPath $pendingPath) -or (Test-Path -LiteralPath (Join-Path $receiptRoot 'lan-rotation-pending.json'))) { throw 'Pending maintenance requires reconciliation before updating.' }
     if ($ApprovedInstalledManifestSHA256 -cnotmatch '^[a-fA-F0-9]{64}$' -or
-        $TrustedInstalledPublisherThumbprint -cnotmatch '^[a-fA-F0-9]{40}$' -or
+        (-not $UnsignedDisposableCIFixture -and $TrustedInstalledPublisherThumbprint -cnotmatch '^[a-fA-F0-9]{40}$') -or
         $ApprovedManifestSHA256 -cnotmatch '^[a-fA-F0-9]{64}$') { throw 'Activated update requires independent old and new release approvals.' }
+    if ((Get-FileHash -LiteralPath (Join-Path $oldPath 'bundle-manifest.json') -Algorithm SHA256).Hash -ne $ApprovedInstalledManifestSHA256) { throw 'Installed manifest differs from receipt approval.' }
     $receiptBytes=[IO.File]::ReadAllBytes($receiptPath)
     $receiptDigest=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash
     $receipt=Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json

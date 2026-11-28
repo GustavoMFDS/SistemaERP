@@ -144,3 +144,9 @@ os bytes originais se o swap falhar. O renovador recusa journal pendente.
 A rotina não inicia ERP. Recuperação após interrupção e rollback voluntário
 entre inventários diferentes ainda exigem procedimento revisado; não usar
 na VM antes dos testes específicos de atualização/recibo. CI pendente.
+
+O teste sintético existente de swap/rollback agora inclui recibo protegido
+em caminho exclusivo do RUNNER_TEMP, aceito apenas no modo descartável
+já existente. Exercita PLAN sem escrita e rebind do hash nos dois swaps,
+preservando origem e flags. Não comprova atualização assinada real entre
+inventários diferentes nem recuperação após queda de energia; CI pendente.

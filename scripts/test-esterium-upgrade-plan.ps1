@@ -310,6 +310,23 @@ try {
             throw 'Updater swapped files despite invalid independent staged release approval.'
         }
         $appArgs.ApprovedManifestSHA256 = (Get-FileHash -LiteralPath (Join-Path $candidate 'bundle-manifest.json') -Algorithm SHA256).Hash
+        $oldManifest=(Get-FileHash -LiteralPath (Join-Path $installed 'bundle-manifest.json') -Algorithm SHA256).Hash
+        $fixtureReceiptDir=Join-Path $root 'receipt'
+        [IO.Directory]::CreateDirectory($fixtureReceiptDir) | Out-Null
+        & icacls.exe $fixtureReceiptDir '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot protect receipt fixture.' }
+        & icacls.exe $fixtureReceiptDir '/setowner' '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot set fixture receipt owner.' }
+        $fixtureReceipt=Join-Path $fixtureReceiptDir 'installation-ready.json'
+        $receiptData=[ordered]@{kind='ESTERIUM_LOCAL_INSTALL_ACTIVATION';schemaVersion=1;erpService='EsteriumERP';releaseManifestSHA256=$oldManifest;automaticStartupApproved=$true;backupRestoreApproved=$false;fiscalEmissionApproved=$false;allowedOrigin='https://fixture.invalid:8443';checkedUtc='2026-01-01T00:00:00Z'}
+        [IO.File]::WriteAllText($fixtureReceipt,($receiptData|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+        & icacls.exe $fixtureReceipt '/setowner' '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot set fixture receipt file owner.' }
+        $appArgs.SyntheticReceiptDir=$fixtureReceiptDir
+        $appArgs.ApprovedInstalledManifestSHA256=$oldManifest
+        $receiptBefore=(Get-FileHash -LiteralPath $fixtureReceipt -Algorithm SHA256).Hash
+        & $appUpdater @appArgs 3>$null | Out-Null
+        if ((Get-FileHash -LiteralPath $fixtureReceipt -Algorithm SHA256).Hash -ne $receiptBefore) { throw 'Receipt PLAN modified bytes.' }
         $changed = @(& $appUpdater @appArgs -Apply 3>$null) -join [Environment]::NewLine
         if ($changed -notmatch 'PASS: application-only files updated') {
             throw 'Synthetic application-only replacement did not complete.'
@@ -328,7 +345,14 @@ try {
         if ((Get-Content -LiteralPath (Join-Path $rollbackFixture 'esterium-server.exe') -Raw) -ne 'old-synthetic-server') {
             throw 'Application rollback copy no longer matches the old program.'
         }
-        Write-Output 'PASS: synthetic application-only update preserved the old bundle and never changed SQL or database.'
+        $receiptUpdated=Get-Content -LiteralPath $fixtureReceipt -Raw | ConvertFrom-Json
+        if ($receiptUpdated.releaseManifestSHA256 -ne $appArgs.ApprovedManifestSHA256 -or
+            $receiptUpdated.allowedOrigin -cne $receiptData.allowedOrigin -or
+            $receiptUpdated.checkedUtc -cne $receiptData.checkedUtc -or
+            $receiptUpdated.fiscalEmissionApproved -ne $false -or
+            $receiptUpdated.backupRestoreApproved -ne $false -or
+            (Test-Path -LiteralPath (Join-Path $fixtureReceiptDir 'app-update-pending.json'))) { throw 'Updated activation receipt did not preserve original scope and approvals.' }
+        Write-Output 'PASS: synthetic application-only update preserved the old bundle and rebound protected activation receipt without changing SQL or database.'
         # Rollback is a DIFFERENT, explicit operator action after a completed update.
         # This is NOT a database migration down: all SQL files must match.
         $rollbackTool = Join-Path $PSScriptRoot 'restore-esterium-app-version.ps1'
@@ -338,6 +362,8 @@ try {
             UnsignedDisposableCIFixture=$true
             ApprovedManifestSHA256=(Get-FileHash -LiteralPath (Join-Path $rollbackFixture 'bundle-manifest.json') -Algorithm SHA256).Hash
         }
+        $restoreArgs.SyntheticReceiptDir=$fixtureReceiptDir
+        $restoreArgs.ApprovedInstalledManifestSHA256=$appArgs.ApprovedManifestSHA256
         $dryRestore = @(& $rollbackTool @restoreArgs 3>$null) -join ' '
         if ($dryRestore -notmatch 'no files or services changed' -or
             (Get-Content -LiteralPath (Join-Path $installed 'esterium-server.exe') -Raw) -ne 'synthetic-new-server') {
@@ -364,6 +390,8 @@ try {
         }
         $unsignedRealRestore = $restoreArgs.Clone()
         $unsignedRealRestore.Remove('UnsignedDisposableCIFixture')
+        $unsignedRealRestore.Remove('SyntheticReceiptDir')
+        $unsignedRealRestore.Remove('ApprovedInstalledManifestSHA256')
         $unsignedRealRestore.TrustedPublisherThumbprint = 'A' * 40
         $unsignedRealRejected = $false
         try { & $rollbackTool @unsignedRealRestore -Apply -ConfirmRollback 3>$null | Out-Null }
@@ -382,6 +410,11 @@ try {
             -not (Test-Path -LiteralPath $rollbackFixture)) {
             throw 'Rollback failed to preserve BOTH original rollback copy and displaced updated version.'
         }
+        $receiptRestored=Get-Content -LiteralPath $fixtureReceipt -Raw | ConvertFrom-Json
+        if ($receiptRestored.releaseManifestSHA256 -ne $oldManifest -or $receiptRestored.allowedOrigin -cne $receiptData.allowedOrigin -or
+            $receiptRestored.checkedUtc -cne $receiptData.checkedUtc -or $receiptRestored.fiscalEmissionApproved -ne $false -or
+            $receiptRestored.backupRestoreApproved -ne $false) { throw 'Synthetic rollback did not reconcile activation receipt.' }
+        Write-Output 'PASS: synthetic protected receipt follows both application version swaps, preserving approval flags.'
         & (Join-Path $PSScriptRoot 'check-esterium-backup-integrity.ps1') -BackupDir $backupDir -ExternalBackupDir $external -SyntheticCIFixture | Out-Null
         Write-Output 'PASS: synthetic app-only rollback restores bytes, rejects unsafe requests and preserves SQL, both versions and off-machine backup.'
 
