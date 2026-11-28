@@ -135,3 +135,12 @@ Authenticode dos dois helpers históricos. O candidato continua sujeito
 à política atual e o backup recente permanece obrigatório. A integração
 com o recibo de ativação ainda está pendente; não aplicar na VM até
 reconciliar o recibo e validar a atualização. CI desta revisão pendente.
+
+O atualizador agora vincula o recibo existente ao novo manifesto após o
+swap e a verificação assinada, preservando flags e data de aceite. Exige
+pins independentes das duas versões em instalações ativadas, registra
+journal protegido com o recibo original antes do swap e tenta restaurar
+os bytes originais se o swap falhar. O renovador recusa journal pendente.
+A rotina não inicia ERP. Recuperação após interrupção e rollback voluntário
+entre inventários diferentes ainda exigem procedimento revisado; não usar
+na VM antes dos testes específicos de atualização/recibo. CI pendente.

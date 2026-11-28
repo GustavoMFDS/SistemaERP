@@ -120,6 +120,63 @@ foreach ($file in $newSQL) {
         throw 'Application-only updater refuses rewritten SQL migrations.'
     }
 }
+# Activated installations bind their receipt to the installed manifest.
+# Do not silently leave a stale receipt after the bundle swap.
+$receiptRoot=Join-Path $env:ProgramData 'Esterium\Installation'
+$receiptPath=Join-Path $receiptRoot 'installation-ready.json'
+$pendingPath=Join-Path $receiptRoot 'app-update-pending.json'
+$receiptBytes=$null
+$receiptDigest=''
+$receiptNext=$null
+function Assert-ProtectedReceipt([string]$Path) {
+    $item=Get-Item -LiteralPath $Path -Force
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Activation receipt path must be physical.' }
+    $acl=Get-Acl -LiteralPath $Path
+    $owner=([Security.Principal.NTAccount]::new($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+    if ($owner -notin @('S-1-5-18','S-1-5-32-544')) { throw 'Activation receipt owner not approved.' }
+    foreach ($ace in $acl.Access) {
+        if ($ace.AccessControlType -eq 'Allow' -and $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin @('S-1-5-18','S-1-5-32-544')) {
+            throw 'Activation receipt ACL not approved.'
+        }
+    }
+}
+function Write-NewUpdateRecord([string]$Path,[byte[]]$Bytes) {
+    $stream=[IO.File]::Open($Path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($Bytes,0,$Bytes.Length);$stream.Flush($true) } finally { $stream.Dispose() }
+}
+function Replace-UpdateReceipt([byte[]]$Bytes) {
+    $temp=Join-Path $receiptRoot ('.app-update-receipt-'+[Guid]::NewGuid().ToString('N')+'.tmp')
+    try {
+        Write-NewUpdateRecord $temp $Bytes
+        Assert-ProtectedReceipt $temp
+        [IO.File]::Replace($temp,$receiptPath,[NullString]::Value)
+        Assert-ProtectedReceipt $receiptPath
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force }
+    }
+}
+if (-not $UnsignedDisposableCIFixture -and (Test-Path -LiteralPath $receiptRoot)) {
+    foreach ($path in @((Join-Path $env:ProgramData 'Esterium'),$receiptRoot,$receiptPath)) {
+        if (((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Activation receipt ancestor is a reparse point.' }
+    }
+    Assert-ProtectedReceipt $receiptRoot
+    Assert-ProtectedReceipt $receiptPath
+    if ((Test-Path -LiteralPath $pendingPath) -or (Test-Path -LiteralPath (Join-Path $receiptRoot 'lan-rotation-pending.json'))) { throw 'Pending maintenance requires reconciliation before updating.' }
+    if ($ApprovedInstalledManifestSHA256 -cnotmatch '^[a-fA-F0-9]{64}$' -or
+        $TrustedInstalledPublisherThumbprint -cnotmatch '^[a-fA-F0-9]{40}$' -or
+        $ApprovedManifestSHA256 -cnotmatch '^[a-fA-F0-9]{64}$') { throw 'Activated update requires independent old and new release approvals.' }
+    $receiptBytes=[IO.File]::ReadAllBytes($receiptPath)
+    $receiptDigest=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash
+    $receipt=Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+    if ($receipt.kind -cne 'ESTERIUM_LOCAL_INSTALL_ACTIVATION' -or $receipt.schemaVersion -ne 1 -or
+        $receipt.erpService -cne 'EsteriumERP' -or $receipt.releaseManifestSHA256 -ne $ApprovedInstalledManifestSHA256 -or
+        $receipt.automaticStartupApproved -ne $true -or $receipt.fiscalEmissionApproved -ne $false -or
+        $receipt.backupRestoreApproved -ne $false) { throw 'Activation receipt cannot be rebound to candidate.' }
+    # Change only the release binding; checkedUtc and approval flags are not
+    # renewed by a file swap. Independent startup acceptance remains required.
+    $receipt.releaseManifestSHA256=$ApprovedManifestSHA256.ToUpperInvariant()
+    $receiptNext=[Text.UTF8Encoding]::new($false).GetBytes(($receipt | ConvertTo-Json -Depth 5)+[Environment]::NewLine)
+}
 if (-not $Apply) {
     Write-Output 'PLAN: same SQL schema; signed package, stopped service and recent off-machine backup checked.'
     Write-Output 'PLAN: application folder could be replaced with rollback folder preserved; no changes made.'
@@ -136,6 +193,8 @@ $staging = Join-Path $parent ('.esterium-update-stage-' + $guid)
 $rollback = Join-Path $parent ('.esterium-update-rollback-' + $guid)
 $oldMoved = $false
 $newMoved = $false
+$journalCreated=$false
+$receiptTouched=$false
 try {
     if (Test-Path -LiteralPath $staging) { throw 'Update staging path already exists.' }
     if (Test-Path -LiteralPath $rollback) { throw 'Rollback path already exists.' }
@@ -149,12 +208,28 @@ try {
     if ($currentService.Count -ne 1 -or $currentService[0].State -ne 'Stopped') {
         throw 'The shop application service must remain stopped during replacement.'
     }
+    if ($null -ne $receiptBytes) {
+        Assert-ProtectedReceipt $receiptPath
+        if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -ne $receiptDigest) { throw 'Activation receipt changed during staging.' }
+        $record=[ordered]@{kind='ESTERIUM_APP_UPDATE_PENDING';schemaVersion=1;oldManifestSHA256=$ApprovedInstalledManifestSHA256;newManifestSHA256=$ApprovedManifestSHA256;installedDir=$oldPath;rollbackDir=$rollback;stagingDir=$staging;receiptBase64=[Convert]::ToBase64String($receiptBytes)}
+        Write-NewUpdateRecord $pendingPath ([Text.UTF8Encoding]::new($false).GetBytes(($record | ConvertTo-Json -Depth 4)))
+        $journalCreated=$true
+        Assert-ProtectedReceipt $pendingPath
+    }
     Move-Item -LiteralPath $oldPath -Destination $rollback -ErrorAction Stop
     $oldMoved = $true
     Move-Item -LiteralPath $staging -Destination $oldPath -ErrorAction Stop
     $newMoved = $true
     & (Join-Path $PSScriptRoot 'verify-esterium-bundle.ps1') -BundleDir $oldPath | Out-Null
     Assert-CopiedReleaseTrust $oldPath
+    if ($journalCreated) {
+        $receiptTouched=$true
+        Replace-UpdateReceipt $receiptNext
+        $verified=Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json
+        if ($verified.releaseManifestSHA256 -ne $ApprovedManifestSHA256) { throw 'Receipt binding verification failed.' }
+        [IO.File]::Move($pendingPath,(Join-Path $receiptRoot ('app-update-committed-'+$guid+'.json')))
+        $journalCreated=$false
+    }
     Write-Output 'PASS: application-only files updated with the prior full bundle kept intact in a rollback folder.'
     Write-Output "ROLLBACK FOLDER: $rollback"
     Write-Output 'Service remains STOPPED, backups untouched; do not start until the independent technical acceptance check.'
@@ -170,6 +245,14 @@ try {
             try { Move-Item -LiteralPath $rollback -Destination $oldPath -ErrorAction Stop }
             catch { Write-Warning 'Automatic application rollback failed; preserve old bundle and inspect manually.' }
         }
+    }
+    if ($journalCreated) {
+        try {
+            if ((Get-FileHash -LiteralPath (Join-Path $oldPath 'bundle-manifest.json') -Algorithm SHA256).Hash -ne $ApprovedInstalledManifestSHA256) { throw 'Old package not restored.' }
+            if ($receiptTouched) { Replace-UpdateReceipt $receiptBytes }
+            if ((Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash -ne $receiptDigest) { throw 'Old receipt not restored.' }
+            [IO.File]::Move($pendingPath,(Join-Path $receiptRoot ('app-update-restored-'+$guid+'.json')))
+        } catch { throw 'RECOVERY_REQUIRED: preserve app-update-pending journal, rollback bundle and stopped service.' }
     }
     throw
 } finally {

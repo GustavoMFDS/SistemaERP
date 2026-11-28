@@ -171,7 +171,7 @@ if ($Apply) {
     }
     & $gate -BundleDir $install -ExpectedManifestSHA256 $ApprovedManifestSHA256 -ExpectedPublisherThumbprint $TrustedPublisherThumbprint | Out-Null
 }
-if (Test-Path -LiteralPath $journal) { throw 'Pending LAN rotation journal exists; reconcile before retry.' }
+if ((Test-Path -LiteralPath $journal) -or (Test-Path -LiteralPath (Join-Path $receiptDir 'app-update-pending.json'))) { throw 'Pending maintenance journal exists; reconcile before retry.' }
 $baseline=(& $baselineScript -InstallDir $install -ReceiptDir $receiptDir -ApprovedManifestSHA256 $ApprovedManifestSHA256) | ConvertFrom-Json
 if ($baseline.serviceState -cne 'Running') { throw 'Rotation requires an active baseline service.' }
 $newUri=$null
