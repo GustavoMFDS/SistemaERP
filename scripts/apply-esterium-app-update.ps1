@@ -13,6 +13,8 @@ param(
     [switch]$Apply,
     [string]$ApprovedManifestSHA256 = '',
     [string]$TrustedPublisherThumbprint = '',
+    [string]$ApprovedInstalledManifestSHA256='',
+    [string]$TrustedInstalledPublisherThumbprint='',
     [switch]$UnsignedDisposableCIFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -90,6 +92,10 @@ $planArgs = @{
     CandidateBundleDir=$newPath
     BackupDir=$BackupDir
     ExternalBackupDir=$ExternalBackupDir
+}
+if ($ApprovedInstalledManifestSHA256 -or $TrustedInstalledPublisherThumbprint) {
+    $planArgs.ApprovedInstalledManifestSHA256=$ApprovedInstalledManifestSHA256
+    $planArgs.TrustedInstalledPublisherThumbprint=$TrustedInstalledPublisherThumbprint
 }
 if ($UnsignedDisposableCIFixture) {
     $planArgs.TechnicalUnsignedPlan = $true

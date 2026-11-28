@@ -126,3 +126,12 @@ A manutenção agora admite alteração explícita do CIDR da regra existente
 A porta permanece fixa. Não criar regra adicional nem liberar perfil público.
 O teste real ainda não passou; a causa anterior ficou oculta pelo assertion,
 agora corrigido para diagnóstico no laboratório sintético.
+
+A atualização entre inventários de ferramentas diferentes admite pins
+independentes `ApprovedInstalledManifestSHA256` e
+`TrustedInstalledPublisherThumbprint` para o pacote antigo. Antes de
+executar seu gate histórico, verifica o manifesto aprovado, hashes e
+Authenticode dos dois helpers históricos. O candidato continua sujeito
+à política atual e o backup recente permanece obrigatório. A integração
+com o recibo de ativação ainda está pendente; não aplicar na VM até
+reconciliar o recibo e validar a atualização. CI desta revisão pendente.
