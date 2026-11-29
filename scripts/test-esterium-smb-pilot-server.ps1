@@ -79,3 +79,27 @@ foreach($case in @(
     if(-not $denied){throw 'Invalid NTFS rule accepted'}
 }
 'PASS: 14 synthetic share and NTFS ACL cases; no SMB or ACL change.'
+
+
+$fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-PilotAncestorRules'},$true)
+if(-not $fn){throw 'Ancestor policy helper missing'}
+. ([scriptblock]::Create($fn.Extent.Text))
+$anc=@((NtfsRule $admin 'FullControl' 'ContainerInherit,ObjectInherit' 'None'),(NtfsRule $system 'FullControl' 'ContainerInherit,ObjectInherit' 'None'),(NtfsRule 'S-1-5-32-545' 'ReadAndExecute' 'None' 'None'))
+Assert-PilotAncestorRules $admin $anc
+Assert-PilotAncestorRules $system @($anc+(NtfsRule $sid 'WriteData' 'None' 'None'))
+Assert-PilotAncestorRules $admin @($anc+(NtfsRule $sid 'Modify' 'ContainerInherit' 'InheritOnly'))
+$denied=$false
+try{Assert-PilotAncestorRules $sid $anc}catch{$denied=$true}
+if(-not $denied){throw 'Untrusted ancestor owner accepted'}
+foreach($right in @('Delete','DeleteSubdirectoriesAndFiles','ChangePermissions','TakeOwnership','WriteAttributes','WriteExtendedAttributes','FullControl')){
+    $denied=$false
+    try{Assert-PilotAncestorRules $admin @($anc+(NtfsRule $sid $right 'None' 'None'))}catch{$denied=$true}
+    if(-not $denied){throw ('Unsafe ancestor right accepted: '+$right)}
+}
+foreach($right in @(0x10000000,0x40000000)){
+    $generic=[pscustomobject]@{AccessControlType='Allow';PropagationFlags=[Security.AccessControl.PropagationFlags]::None;IdentityReference=[Security.Principal.SecurityIdentifier]::new($sid);FileSystemRights=$right}
+    $denied=$false
+    try{Assert-PilotAncestorRules $admin @($anc+$generic)}catch{$denied=$true}
+    if(-not $denied){throw 'Unsafe generic ancestor right accepted'}
+}
+'PASS: 13 synthetic ancestor ACL cases; no SMB or ACL change.'

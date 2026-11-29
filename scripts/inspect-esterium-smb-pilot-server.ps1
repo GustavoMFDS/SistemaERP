@@ -52,6 +52,23 @@ function Assert-PilotShareRules {
         throw 'Pilot share missing approved account or Administrators.'
     }
 }
+function Assert-PilotAncestorRules {
+    param([string]$Owner,[object[]]$Rules)
+    $trusted=@('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    if($Owner -notin $trusted){throw 'Pilot ancestor owner is unapproved.'}
+    # Protect the existing directory and its child from replacement;
+    # unrelated sibling creation alone does not imply replacement rights.
+    $danger=[int]([Security.AccessControl.FileSystemRights]'Delete,DeleteSubdirectoriesAndFiles,ChangePermissions,TakeOwnership,WriteAttributes,WriteExtendedAttributes')
+    # Generic All or Write must not bypass the specific-rights check.
+    $danger=$danger -bor 0x50000000
+    foreach($rule in $Rules){
+        if($rule.AccessControlType -ne 'Allow'){continue}
+        if(($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0){continue}
+        if($rule.IdentityReference.Value -notin $trusted -and ([int]$rule.FileSystemRights -band $danger) -ne 0){
+            throw 'Pilot ancestor permits replacement or metadata changes by an unapproved identity.'
+        }
+    }
+}
 function Assert-PilotRootRules {
     param([string]$Owner,[bool]$Protected,[object[]]$Rules,[string]$ApprovedSid)
     if($Owner -notin @('S-1-5-18','S-1-5-32-544') -or -not $Protected){
@@ -141,6 +158,10 @@ while($cursor){
     if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){
         throw 'Pilot share path has a reparse point or non-directory.'
     }
+    if(-not [string]::Equals($cursor,$ExpectedShareRoot,[StringComparison]::OrdinalIgnoreCase)){
+        $ancestorAcl=Get-Acl -LiteralPath $cursor -ErrorAction Stop
+        Assert-PilotAncestorRules ($ancestorAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value) @($ancestorAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))
+    }
     $parent=Split-Path -Parent $cursor
     if(-not $parent -or $parent -eq $cursor){break}
     $cursor=$parent
@@ -151,8 +172,8 @@ if($PreflightOnly){
     if(@(Get-ChildItem -LiteralPath $ExpectedShareRoot -Force -ErrorAction Stop|Select-Object -First 1).Count){
         throw 'Pilot preflight requires an empty dedicated share directory.'
     }
-    Write-Output ('PASS: pilot share and NTFS root ACL preflight; nonce='+$Nonce)
-    Write-Output 'LIMIT: ancestors effective ACL, distinct hardware, live session and persistence still require independent evidence.'
+    Write-Output ('PASS: pilot share, NTFS root and ancestor ACL preflight; nonce='+$Nonce)
+    Write-Output 'LIMIT: effective access, distinct hardware, live session and persistence still require independent evidence.'
     return
 }
 $leaf='esterium-smb-pilot-'+$Nonce+'.sentinel'
@@ -170,4 +191,4 @@ if($sessions.Count -ne 1){throw 'Pilot requires exactly one matching SMB session
 Assert-PilotSmbOpenEvidence $opens[0] $sessions[0] $path $leaf $ExpectedClient $qualified
 # No raw session IDs, names, paths, other clients or credentials in output.
 Write-Output ('PASS: pilot server observed approved encrypted SMB handle and account; nonce='+$Nonce)
-Write-Output 'LIMIT: observation only; ancestor effective ACL, distinct hardware, logoff/reboot, client token, hash and cleanup evidence still required.'
+Write-Output 'LIMIT: observation only; effective access, distinct hardware, logoff/reboot, client token, hash and cleanup evidence still required.'

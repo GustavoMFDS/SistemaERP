@@ -97,3 +97,7 @@ hardware distinto; nao presumir que ACL nominal prova acesso efetivo.
 Os arquivos criados pela conta podem ter owner proprio: nao alegar
 imutabilidade ou protecao contra comprometimento da conta.
 Get-Item durante DeleteOnClose ainda precisa de prova fisica.
+
+## Protecao dos ancestrais
+
+Preflight e observacao agora percorrem ate a raiz do volume. Recusam reparse, owner nao confiavel e Allow ACE aplicavel a identidade nao confiavel com Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership, WriteAttributes, WriteExtendedAttributes ou GenericAll/GenericWrite. ACE InheritOnly nao se aplica ao ancestral em si; criacao de irmao nao equivale a substituicao do diretorio existente. A politica e conservadora, pode rejeitar volumes comuns; nao alterar ACL de volume para fazer o teste passar. Revisar caminho dedicado e acesso efetivo por token real. Nao demonstra ausencia de corridas, direitos especiais, aliases DFS ou protecao contra administrador comprometido. Observar integridade/cleanup e persistencia continua obrigatorio.

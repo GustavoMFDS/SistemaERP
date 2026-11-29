@@ -207,3 +207,7 @@ no preflight; ACL revalidada na observacao. 14 casos sinteticos novos,
 autenticacao, teste de ancestrais efetivos ou imutabilidade. Referencia:
 https://learn.microsoft.com/powershell/module/smbshare/get-smbshareaccess.
 Commit local para preservar os CIs em andamento.
+
+## Incremento 27 - protecao da cadeia de ancestrais SMB
+
+Novo gate conservador de owner e ACE aplicavel em cada ancestral, incluindo direitos genericos, exclusao de filhos, alteracao ACL/owner e atributos. Treze novos casos sinteticos PASS (3 positivos e 10 negativos); total 50 casos locais. Sem SMB ou alteracao ACL. Nao e calculo de acesso efetivo nem prova de hardware distinto/persistencia. CI 46324317922 e Setup 46324317976 ainda em execucao na consulta. Commits locais preservados; sem novos resets NVMe (5 desde boot).
