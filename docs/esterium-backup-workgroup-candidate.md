@@ -177,3 +177,19 @@ casos sinteticos PASS, sem executar cmdlets SMB. Teste incluido no CI
 externo. Nao prova ACL, escrita, persistencia ou hardware distintos; cliente
 de piloto e autorizacao dos dois equipamentos ainda pendentes. Host sem
 novos resets desde ultima consulta (5 desde boot).
+
+## Incremento 25 - cliente candidato do piloto SMB
+
+Cliente fora do bundle, opt-in explicito ExecutePilot, nome do cliente
+local e servidor distinto, share/nonce restritos, runner instalado com
+SHA-256 e publisher aprovados, identidade Batch via CheckRuntimeIdentity.
+CreateNew + DeleteOnClose em um unico handle, payload inerte limitado,
+flush/readback SHA-256, janela de observacao e recusa de sucesso sem
+FileNotFound apos fechamento. Sem mapeamento ou senha, sem banco.
+Treze casos sinteticos de caminho/hash/limites/guarda PASS; observador
+servidor dez casos PASS. CI externo inclui ambos. Nao prova autenticacao
+real, reabertura independente, persistencia, ACL ou hardware distintos.
+Possivel incompatibilidade de metadados Get-Item com DeleteOnClose
+durante a observacao deve ser tratada no piloto sem aceitar falha como
+sucesso. Referencias Microsoft: FileOptions e MSFT_SmbOpenFile.
+Nenhum acesso UNC, alteracao de ACL/conta ou reboot no host.

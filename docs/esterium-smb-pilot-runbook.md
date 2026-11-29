@@ -27,13 +27,28 @@ o instalador e nao habilita o runtime dedicado.
    em tarefa manual descartavel Password/Limited (nao a tarefa de backup),
    executa o CheckRuntimeIdentity do runner assinado. O SID do cliente
    e o SID do servidor sao aprovados separadamente.
-2. Em codigo de piloto revisado e aprovado, sem mapear unidade, usar somente
-   a UNC exata do share descartavel. Criar exclusivamente
-   esterium-smb-pilot-<nonce>.sentinel com CreateNew e no maximo 4096 bytes
-   inertes; flush, fechar, reler, verificar SHA-256. Reabrir para leitura
-   e manter o handle por janela limitada para observacao do servidor.
-   O cliente ainda precisa de ferramenta de piloto; nao executar este
-   procedimento improvisando um script elevado ou usando backup real.
+2. Cliente candidato: scripts/invoke-esterium-smb-pilot-client.ps1.
+   O tecnico confere o hash do proprio script e a assinatura/manifesto do
+   bundle instalado por canal independente, protege a copia do piloto e
+   registra tarefa manual descartavel Password/Limited, inicialmente
+   desativada. Parametros: ExpectedClient, ExpectedServer (nomes Windows
+   explicitos, distintos), ShareName, ExpectedClientAccountSid,
+   ApprovedRunnerSHA256 (hash do runner instalado, nao do manifesto),
+   TrustedPublisherThumbprint, Nonce e ObservationSeconds (15-120, padrao
+   60). ExecutePilot requer autorizacao expressa. Nao usar senha nos
+   argumentos. O script valida hash e assinatura do runner fixo e exige
+   CheckRuntimeIdentity antes de qualquer operacao SMB. A tarefa de backup
+   continua desativada.
+   CreateNew e DeleteOnClose vinculam a limpeza ao handle do sentinela
+   exclusivo; gravar, flush, verificar SHA-256 pelo mesmo handle, publicar
+   OBSERVE e manter aberto durante a janela. Verificar hash novamente,
+   fechar e exigir FileNotFound na consulta de atributos. O cliente nao
+   remove arquivos pelo nome. A releitura pelo mesmo handle nao demonstra
+   reabertura independente nem persistencia em disco; o servidor ainda deve
+   observar o handle e confirmar ausencia. Compatibilidade DeleteOnClose
+   com Get-Item no servidor, compartilhamento, caching SMB e cleanup sob
+   interrupcao permanecem sem prova real. Se algum check falhar, nao
+   relaxar protecoes; recolher evidencia e revisar o piloto.
 3. No servidor aprovado, o administrador executa localmente
    scripts/inspect-esterium-smb-pilot-server.ps1 com ExpectedServer,
    ExpectedClient (IP/nome exatamente como observado e previamente aprovado),
@@ -42,7 +57,7 @@ o instalador e nao habilita o runtime dedicado.
    local habilitada, sentinela regular, um handle e sessao correlacionados,
    cliente e conta esperados e SMB 3.x criptografado. Nao registra nomes,
    caminhos ou IDs de sessoes no stdout de sucesso.
-4. Cliente fecha handle, exclui somente o sentinela criado por ele e confirma
+4. Cliente fecha handle, permite exclusao automatica do proprio sentinela e confirma
    ausencia. Servidor confirma ausencia do arquivo e ausencia de alteracoes
    em ACL/share. Nao forcar encerramento de sessoes de terceiros.
 5. Repetir com nonce novo apos logoff e apos reboot aprovado do cliente,
@@ -58,7 +73,7 @@ o instalador e nao habilita o runtime dedicado.
 
 O observador e somente um componente da evidencia. Nao prova autenticacao
 persistente, hardware distinto, ACL efetiva, hash, escrita ou cleanup por si
-so. O teste sintetico verifica a correlacao, nao executa cmdlets SMB.
+so. Os testes sinteticos verificam correlacao, politica de caminho, SHA-256 e guarda explicita; nao executam cmdlets SMB nem abrem UNC.
 O registro fisico, ativacao e backup real continuam bloqueados.
 
 Referencias Microsoft:
