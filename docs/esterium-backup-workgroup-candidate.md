@@ -193,3 +193,17 @@ Possivel incompatibilidade de metadados Get-Item com DeleteOnClose
 durante a observacao deve ser tratada no piloto sem aceitar falha como
 sucesso. Referencias Microsoft: FileOptions e MSFT_SmbOpenFile.
 Nenhum acesso UNC, alteracao de ACL/conta ou reboot no host.
+
+## Incremento 26 - preflight de ACL do servidor SMB
+
+Head e468c6fa: job 141539457332 em CI 46324317922 PASS helper externo
+e 23 casos sinteticos cliente/servidor. Novo PreflightOnly do observador
+verifica ACL do share por SID, Change exclusivo do SID aprovado, Full
+Administradores, SYSTEM opcional, nenhuma outra identidade/deny/duplicata;
+raiz NTFS owner confiavel, DACL protegida, ACEs exatas de administracao,
+criacao de arquivos e Modify herdavel apenas por arquivos. Pasta vazia
+no preflight; ACL revalidada na observacao. 14 casos sinteticos novos,
+37 total, AST e diff check PASS. Sem consulta SMB real, ACL alterada,
+autenticacao, teste de ancestrais efetivos ou imutabilidade. Referencia:
+https://learn.microsoft.com/powershell/module/smbshare/get-smbshareaccess.
+Commit local para preservar os CIs em andamento.

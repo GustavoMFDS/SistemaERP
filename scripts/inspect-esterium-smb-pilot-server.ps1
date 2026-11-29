@@ -10,7 +10,8 @@ param(
     [Parameter(Mandatory=$true)][string]$ShareName,
     [Parameter(Mandatory=$true)][string]$ExpectedShareRoot,
     [Parameter(Mandatory=$true)][string]$ExpectedServerAccountSid,
-    [Parameter(Mandatory=$true)][string]$Nonce
+    [Parameter(Mandatory=$true)][string]$Nonce,
+    [switch]$PreflightOnly
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -32,6 +33,58 @@ function Assert-PilotSmbOpenEvidence {
     }
     if($OpenFile.Encrypted -ne $true -or [string]$Session.Dialect -notmatch '^3\.(0|00|02|0\.2|1\.1)$'){
         throw 'Pilot requires encrypted SMB 3.x.'
+    }
+}
+function Assert-PilotShareRules {
+    param([object[]]$Rules,[string]$ApprovedSid)
+    $seen=@{}
+    foreach($rule in $Rules){
+        $sid=[string]$rule.Sid
+        if($seen.ContainsKey($sid) -or $rule.Type -cne 'Allow'){throw 'Pilot share ACL is ambiguous or denied.'}
+        $seen[$sid]=$true
+        if($sid -eq $ApprovedSid){
+            if($rule.Right -cne 'Change'){throw 'Pilot account requires Change only at share level.'}
+        }elseif($sid -in @('S-1-5-18','S-1-5-32-544')){
+            if($rule.Right -cne 'Full'){throw 'Pilot share administrative ACE differs.'}
+        }else{throw 'Pilot share grants an unapproved SID.'}
+    }
+    if(-not $seen.ContainsKey($ApprovedSid) -or -not $seen.ContainsKey('S-1-5-32-544')){
+        throw 'Pilot share missing approved account or Administrators.'
+    }
+}
+function Assert-PilotRootRules {
+    param([string]$Owner,[bool]$Protected,[object[]]$Rules,[string]$ApprovedSid)
+    if($Owner -notin @('S-1-5-18','S-1-5-32-544') -or -not $Protected){
+        throw 'Pilot NTFS root owner or protection differs.'
+    }
+    $trusted=@{}
+    $root=$false
+    $child=$false
+    $sync=[int][Security.AccessControl.FileSystemRights]::Synchronize
+    $rootMask=[int]([Security.AccessControl.FileSystemRights]'ReadAndExecute,WriteData')
+    $fileMask=[int][Security.AccessControl.FileSystemRights]::Modify
+    foreach($rule in $Rules){
+        if($rule.IsInherited -or $rule.AccessControlType -ne 'Allow'){throw 'Pilot NTFS root has ambiguous inheritance or deny.'}
+        $sid=$rule.IdentityReference.Value
+        $mask=[int]$rule.FileSystemRights
+        if($sid -in @('S-1-5-18','S-1-5-32-544')){
+            if($trusted.ContainsKey($sid) -or $mask -ne [int][Security.AccessControl.FileSystemRights]::FullControl -or
+                $rule.InheritanceFlags -ne 'ContainerInherit,ObjectInherit' -or $rule.PropagationFlags -ne 'None'){
+                throw 'Pilot NTFS administrative ACE differs.'
+            }
+            $trusted[$sid]=$true
+        }elseif($sid -eq $ApprovedSid){
+            if($rule.InheritanceFlags -eq 'None' -and $rule.PropagationFlags -eq 'None' -and
+                ($mask -band (-bnot $sync)) -eq ($rootMask -band (-bnot $sync)) -and -not $root){
+                $root=$true
+            }elseif($rule.InheritanceFlags -eq 'ObjectInherit' -and $rule.PropagationFlags -eq 'InheritOnly' -and
+                ($mask -band (-bnot $sync)) -eq ($fileMask -band (-bnot $sync)) -and -not $child){
+                $child=$true
+            }else{throw 'Pilot NTFS dedicated ACE exceeds or differs from approved rights.'}
+        }else{throw 'Pilot NTFS root grants an unapproved SID.'}
+    }
+    if(-not $root -or -not $child -or -not $trusted.ContainsKey('S-1-5-18') -or -not $trusted.ContainsKey('S-1-5-32-544')){
+        throw 'Pilot NTFS root lacks required ACEs.'
     }
 }
 if($env:OS -ne 'Windows_NT'){throw 'Pilot observer requires Windows.'}
@@ -74,6 +127,14 @@ if($shares.Count -ne 1 -or $shares[0].Special -or -not $shares[0].EncryptData -o
     -not [string]::Equals([string]$shares[0].Path,$ExpectedShareRoot,[StringComparison]::OrdinalIgnoreCase)){
     throw 'Pilot share is not the approved encrypted directory.'
 }
+$shareRules=@(Get-SmbShareAccess -Name $ShareName -ScopeName $shares[0].ScopeName -ErrorAction Stop|ForEach-Object {
+    $sid=[string]$_.AccountName
+    if($sid -notmatch '^S-1-'){
+        $sid=([Security.Principal.NTAccount]::new($sid)).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    [pscustomobject]@{Sid=$sid;Type=[string]$_.AccessControlType;Right=[string]$_.AccessRight}
+})
+Assert-PilotShareRules $shareRules $ExpectedServerAccountSid
 $cursor=$ExpectedShareRoot
 while($cursor){
     $item=Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
@@ -83,6 +144,16 @@ while($cursor){
     $parent=Split-Path -Parent $cursor
     if(-not $parent -or $parent -eq $cursor){break}
     $cursor=$parent
+}
+$acl=Get-Acl -LiteralPath $ExpectedShareRoot -ErrorAction Stop
+Assert-PilotRootRules ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) $acl.AreAccessRulesProtected @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) $ExpectedServerAccountSid
+if($PreflightOnly){
+    if(@(Get-ChildItem -LiteralPath $ExpectedShareRoot -Force -ErrorAction Stop|Select-Object -First 1).Count){
+        throw 'Pilot preflight requires an empty dedicated share directory.'
+    }
+    Write-Output ('PASS: pilot share and NTFS root ACL preflight; nonce='+$Nonce)
+    Write-Output 'LIMIT: ancestors effective ACL, distinct hardware, live session and persistence still require independent evidence.'
+    return
 }
 $leaf='esterium-smb-pilot-'+$Nonce+'.sentinel'
 $path=Join-Path $ExpectedShareRoot $leaf
@@ -99,4 +170,4 @@ if($sessions.Count -ne 1){throw 'Pilot requires exactly one matching SMB session
 Assert-PilotSmbOpenEvidence $opens[0] $sessions[0] $path $leaf $ExpectedClient $qualified
 # No raw session IDs, names, paths, other clients or credentials in output.
 Write-Output ('PASS: pilot server observed approved encrypted SMB handle and account; nonce='+$Nonce)
-Write-Output 'LIMIT: observation only; independent share/NTFS ACL, distinct hardware, logoff/reboot, client token, hash and cleanup evidence still required.'
+Write-Output 'LIMIT: observation only; ancestor effective ACL, distinct hardware, logoff/reboot, client token, hash and cleanup evidence still required.'

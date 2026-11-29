@@ -80,3 +80,20 @@ Referencias Microsoft:
 - https://learn.microsoft.com/en-us/powershell/module/smbshare/get-smbopenfile
 - https://learn.microsoft.com/en-us/powershell/module/smbshare/get-smbsession
 - https://learn.microsoft.com/en-us/previous-versions/windows/desktop/smb/msft-smbopenfile
+
+## Preflight de permissoes do servidor
+
+Antes de iniciar a tarefa manual do cliente, executar o observador com
+os mesmos parametros aprovados e PreflightOnly. Exige pasta dedicada
+vazia, share criptografado, conta local dedicada, ACE Change para essa
+conta, Full para Administradores (SYSTEM Full opcional no share), nenhuma
+ACE de outra identidade, deny ou duplicata. A raiz NTFS deve ter owner
+SYSTEM/Administradores, DACL protegida, FullControl herdavel para ambos,
+ReadAndExecute+WriteData na raiz para o SID dedicado e Modify herdavel
+apenas por arquivos. Nao concede direitos, nao cria arquivos, nao altera
+ACL. A verificacao e repetida no observador durante o handle aberto.
+Registrar evidencias independentes de ACL efetiva dos ancestrais e
+hardware distinto; nao presumir que ACL nominal prova acesso efetivo.
+Os arquivos criados pela conta podem ter owner proprio: nao alegar
+imutabilidade ou protecao contra comprometimento da conta.
+Get-Item durante DeleteOnClose ainda precisa de prova fisica.

@@ -31,3 +31,51 @@ foreach($case in $cases){
     if($passed -ne $case.Allow){throw 'Synthetic SMB evidence policy mismatch'}
 }
 'PASS observer AST and ten synthetic correlation cases; no SMB command executed.'
+
+
+foreach($name in @('Assert-PilotShareRules','Assert-PilotRootRules')){
+    $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
+    if(-not $fn){throw 'ACL policy helper missing'}
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+$sid='S-1-5-21-1-2-3-1001'
+$admin='S-1-5-32-544'
+$system='S-1-5-18'
+function ShareRule($s,$r,$t='Allow'){[pscustomobject]@{Sid=$s;Right=$r;Type=$t}}
+$share=@((ShareRule $admin 'Full'),(ShareRule $sid 'Change'))
+Assert-PilotShareRules $share $sid
+foreach($rules in @(
+    ,@($share+(ShareRule 'S-1-1-0' 'Read'))
+    ,@((ShareRule $admin 'Full'),(ShareRule $sid 'Full'))
+    ,@((ShareRule $admin 'Full'),(ShareRule $sid 'Read'))
+    ,@($share+(ShareRule $sid 'Change'))
+    ,@((ShareRule $admin 'Full'),(ShareRule $sid 'Change' 'Deny'))
+    ,@((ShareRule $admin 'Full'))
+)){
+    $denied=$false
+    try{Assert-PilotShareRules $rules $sid}catch{$denied=$true}
+    if(-not $denied){throw 'Invalid share rule accepted'}
+}
+function NtfsRule($s,$rights,$inherit,$prop){
+    [Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($s),$rights,$inherit,$prop,'Allow')
+}
+$rootRules=@(
+    (NtfsRule $admin 'FullControl' 'ContainerInherit,ObjectInherit' 'None'),
+    (NtfsRule $system 'FullControl' 'ContainerInherit,ObjectInherit' 'None'),
+    (NtfsRule $sid 'ReadAndExecute,WriteData' 'None' 'None'),
+    (NtfsRule $sid 'Modify' 'ObjectInherit' 'InheritOnly')
+)
+Assert-PilotRootRules $admin $true $rootRules $sid
+foreach($case in @(
+    @{Owner=$sid;Protected=$true;Rules=$rootRules},
+    @{Owner=$admin;Protected=$false;Rules=$rootRules},
+    @{Owner=$admin;Protected=$true;Rules=@($rootRules+(NtfsRule 'S-1-1-0' 'Read' 'None' 'None'))},
+    @{Owner=$admin;Protected=$true;Rules=@($rootRules[0],$rootRules[1],(NtfsRule $sid 'Modify' 'None' 'None'),$rootRules[3])},
+    @{Owner=$admin;Protected=$true;Rules=@($rootRules[0],$rootRules[1],$rootRules[2],(NtfsRule $sid 'Modify' 'ContainerInherit,ObjectInherit' 'InheritOnly'))},
+    @{Owner=$admin;Protected=$true;Rules=@($rootRules[0],$rootRules[1],$rootRules[2])}
+)){
+    $denied=$false
+    try{Assert-PilotRootRules $case.Owner $case.Protected $case.Rules $sid}catch{$denied=$true}
+    if(-not $denied){throw 'Invalid NTFS rule accepted'}
+}
+'PASS: 14 synthetic share and NTFS ACL cases; no SMB or ACL change.'
