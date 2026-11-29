@@ -21,6 +21,28 @@ function Assert-DedicatedLocalPath([string]$path) {
         throw 'Dedicated backup protected inputs must use canonical local drive paths.'
     }
 }
+function Assert-DedicatedBackupDestinations([string]$Archive,[string[]]$ProtectedInputs,[string]$External,[string]$ComputerName,[string]$ProgramFilesRoot,[string]$TempRoot) {
+    # Lexical validation only; physical path and destination ACL validation
+    # are separate gates before dedicated execution may be enabled.
+    $archivePath=[IO.Path]::GetFullPath($Archive).TrimEnd('\')
+    foreach($inputPath in @($ProtectedInputs)+@($ProgramFilesRoot,$TempRoot)){
+        $protectedPath=[IO.Path]::GetFullPath($inputPath).TrimEnd('\')
+        if([string]::Equals($archivePath,$protectedPath,[StringComparison]::OrdinalIgnoreCase) -or
+            $archivePath.StartsWith($protectedPath+'\',[StringComparison]::OrdinalIgnoreCase) -or
+            $protectedPath.StartsWith($archivePath+'\',[StringComparison]::OrdinalIgnoreCase)){
+            throw 'Dedicated archive destination overlaps a protected input or system directory.'
+        }
+    }
+    if($External -notmatch '^\\\\([A-Za-z0-9][A-Za-z0-9.-]*)\\([^\\/:*?"<>|\x00-\x1F]+)(\\[^\\/:*?"<>|\x00-\x1F]+)*\\?$'){
+        throw 'Dedicated external destination requires a canonical SMB UNC path.'
+    }
+    $server=$Matches[1].TrimEnd('.')
+    if($server -in @('localhost','0.0.0.0',$ComputerName) -or $server.StartsWith('127.') -or
+        $External -match '(?:^|\\)\.\.?(?:\\|$)' -or
+        $External -match '[. ](?:\\|$)'){
+        throw 'Dedicated external destination must not be local or contain ambiguous components.'
+    }
+}
 function Get-BackupTokenDetails([Security.Principal.WindowsIdentity]$identity) {
     # Inspect all groups (including deny-only) and all assigned privileges
     # through the Windows token API, not localized whoami output.
@@ -412,6 +434,9 @@ if ($local -eq $root -or $local -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\
 $programDir = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\', '/')
 if ($local.StartsWith($programDir + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Backups cannot be stored inside Program Files or the application directory.'
+}
+if ($dedicated) {
+    Assert-DedicatedBackupDestinations $local @($absoluteConfig,[string]$config.PGPASSFILE,[string]$config.PGSSLROOTCERT,[string]$config.PostgresBin) ([string]$config.ExternalBackupDir) $env:COMPUTERNAME $env:ProgramFiles $env:TEMP
 }
 if ($CheckOnly) {
     Write-Output 'PASS: protected backup task configuration validated; no database, share or scheduler accessed.'

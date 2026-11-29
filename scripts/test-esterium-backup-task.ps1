@@ -215,6 +215,37 @@ try {
         if (-not $denied) { throw 'Native token policy accepted a forbidden attribute fixture.' }
     }
     Write-Output 'PASS: native token inventory and 16 synthetic token-policy fixtures.'
+    $destDefinition=$tokenAst.Find({param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-DedicatedBackupDestinations'
+    },$true)
+    if(-not $destDefinition){throw 'Dedicated destination policy helper missing.'}
+    . ([scriptblock]::Create($destDefinition.Extent.Text))
+    $destInputs=@('C:\ProgramData\Esterium\BackupConfig\backup-config.json','C:\ProgramData\Esterium\Secrets\pgpass','C:\ProgramData\Esterium\TLS\ca.crt','C:\Program Files\PostgreSQL\16\bin')
+    $destArchive='C:\ProgramData\Esterium\Backup\archives'
+    $destShare='\\other-computer\backup'
+    $destCases=@(
+        @{Archive=$destArchive;Share=$destShare;Allow=$true},
+        @{Archive=$destArchive;Share='\\other-computer\backup\site';Allow=$true},
+        @{Archive='C:\ProgramData\Esterium';Share=$destShare;Allow=$false},
+        @{Archive='c:\programdata\esterium\secrets';Share=$destShare;Allow=$false},
+        @{Archive=$destInputs[0];Share=$destShare;Allow=$false},
+        @{Archive='C:\Program Files';Share=$destShare;Allow=$false},
+        @{Archive='C:\Temp\archive';Share=$destShare;Allow=$false},
+        @{Archive=$destArchive;Share='\\localhost.\backup';Allow=$false},
+        @{Archive=$destArchive;Share='\\127.0.0.2\backup';Allow=$false},
+        @{Archive=$destArchive;Share='\\LABPC\backup';Allow=$false},
+        @{Archive=$destArchive;Share='\\other-computer\backup\..\other';Allow=$false},
+        @{Archive=$destArchive;Share='\\other-computer\backup ';Allow=$false},
+        @{Archive=$destArchive;Share='\\other-computer\backup:stream';Allow=$false},
+        @{Archive=$destArchive;Share='\\?\UNC\other-computer\backup';Allow=$false}
+    )
+    foreach($case in $destCases){
+        $allowed=$true
+        try{Assert-DedicatedBackupDestinations $case.Archive $destInputs $case.Share 'LABPC' 'C:\Program Files' 'C:\Temp'}
+        catch{$allowed=$false}
+        if($allowed -ne $case.Allow){throw 'Dedicated destination policy fixture mismatch.'}
+    }
+    Write-Output 'PASS: 14 dedicated destination lexical-policy fixtures.'
     $explicitLegacy=@(& $runner -ConfigFile $configPath -BackupAccountSid 'S-1-5-20' -CheckOnly) -join ' '
     if ($explicitLegacy -notmatch 'PASS: protected backup task configuration validated') {
         throw 'Explicit legacy account no longer accepts protected configuration.'
