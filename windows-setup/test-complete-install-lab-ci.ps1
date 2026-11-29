@@ -82,6 +82,50 @@ function ConvertTo-Pem([string]$Label, [byte[]]$Bytes) {
     $newline = [Environment]::NewLine
     return ('-----BEGIN {0}-----{1}{2}{1}-----END {0}-----{1}' -f $Label, $newline, ($lines -join $newline))
 }
+function Get-SafeStartupEvent([string[]]$Values) {
+    # Only the exact vocabulary emitted by startup_diagnostic_sink.go.
+    $pattern='^Esterium startup failure: code=31 stage=redis-security substage=(backend|refresh-persistence|refresh-user-isolation|refresh-atomic-consume|rate-limit-atomic|unclassified) reason=(missing|invariant|backend-error|deadline|canceled|certificate-validation|redis-response|tls-protocol|transport-transient|unclassified)$'
+    foreach ($value in $Values) {
+        if ($value -cmatch $pattern) { $value }
+    }
+}
+function Write-InstallStartupFailureEvidence([DateTime]$Since,[string]$EvidenceDir) {
+    $lines=[Collections.Generic.List[string]]::new()
+    $lines.Add('First-install failure diagnostic (sanitized; no retries).')
+    try {
+        foreach($serviceName in @('EsteriumERP','EsteriumPostgreSQL16','EsteriumGarnet')) {
+            $svc=Get-CimInstance Win32_Service -Filter ("Name='"+$serviceName+"'") -ErrorAction Stop
+            if ($null -eq $svc) { $lines.Add($serviceName+' not registered'); continue }
+            $state=if($svc.State -in @('Stopped','Start Pending','Stop Pending','Running','Continue Pending','Pause Pending','Paused')){$svc.State}else{'Unknown'}
+            $lines.Add(('{0}: state={1} win32={2} specific={3}' -f $serviceName,$state,[uint32]$svc.ExitCode,[uint32]$svc.ServiceSpecificExitCode))
+        }
+    } catch { $lines.Add('Service status diagnostic unavailable.') }
+    try {
+        $events=@(Get-WinEvent -FilterHashtable @{LogName='Application';ProviderName='EsteriumERPStartup';Id=1;StartTime=$Since} -MaxEvents 32 -ErrorAction SilentlyContinue)
+        $accepted=0
+        foreach($event in $events) {
+            $xml=[xml]$event.ToXml()
+            $values=@($xml.Event.EventData.Data | ForEach-Object { if($_ -is [string]){$_}else{$_.InnerText} })
+            foreach($safe in @(Get-SafeStartupEvent $values)) {
+                $lines.Add($safe); $accepted++
+            }
+        }
+        $lines.Add('Accepted application startup events='+$accepted)
+    } catch { $lines.Add('Application event diagnostic unavailable.') }
+    try {
+        $events=@(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager';Id=7000,7001,7009,7011,7023,7024,7031,7034;StartTime=$Since} -MaxEvents 128 -ErrorAction SilentlyContinue)
+        foreach($event in $events) {
+            $xml=[xml]$event.ToXml()
+            $values=@($xml.Event.EventData.Data | ForEach-Object { if($_ -is [string]){$_}else{$_.InnerText} })
+            if (@($values | Where-Object {$_ -in @('Esterium ERP','EsteriumERP','EsteriumGarnet','EsteriumPostgreSQL16')}).Count -eq 0) { continue }
+            $codes=@($values | Where-Object {$_ -match '^(?:%%)?[0-9]{1,10}$'})
+            $lines.Add(('SCM event {0}; codes={1}' -f [int]$event.Id,($codes -join ',')))
+        }
+    } catch { $lines.Add('SCM event diagnostic unavailable.') }
+    [IO.Directory]::CreateDirectory($EvidenceDir)|Out-Null
+    [IO.File]::WriteAllLines((Join-Path $EvidenceDir 'first-install-startup-diagnostic.txt'),$lines.ToArray())
+    foreach($line in $lines){Write-Output ('CI startup diagnostic: '+$line)}
+}
 function Wait-ERPReady([int]$Port, [int]$TimeoutSeconds) {
     $uri = 'https://{0}:{1}/health/ready' -f $labHost, $Port
     for ($attempt = 0; $attempt -lt $TimeoutSeconds; $attempt++) {
@@ -476,7 +520,15 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         throw 'Strict signed PLAN changed the observed installation state.'
     }
     Write-Output 'PASS: real trusted lab signed PLAN refused wrong publisher, verified release and left installation state unchanged.'
-    & $completeInstaller @installArgs
+    $installStarted=Get-Date
+    try {
+        & $completeInstaller @installArgs
+    } catch {
+        $originalFailure=$_
+        try { Write-InstallStartupFailureEvidence $installStarted $evidence }
+        catch { Write-Warning 'Sanitized startup diagnostic could not be saved.' }
+        throw $originalFailure
+    }
     Assert-InstalledServices
     Wait-ERPReady $httpsPort 120
     # Inspect through the installed CLI and protected URL; no password or
