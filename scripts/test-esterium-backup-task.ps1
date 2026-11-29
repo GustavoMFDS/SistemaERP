@@ -56,6 +56,39 @@ try {
             (Test-Path -LiteralPath $root)) {
             throw 'Protected configuration PLAN wrote files or did not report its boundary.'
         }
+        $dedicatedSid='S-1-5-21-123456789-123456789-123456789-12345'
+        $dedicatedPlan=@(& $provisioner @proposalArgs -BackupAccountSid $dedicatedSid) -join ' '
+        if ($dedicatedPlan -notmatch 'dedicated SID will be checked' -or
+            $dedicatedPlan -notmatch 'no files, credentials, database, SMB or scheduled task changed' -or
+            (Test-Path -LiteralPath $root)) {
+            throw 'Dedicated provisioning plan was not read-only or omitted its boundary.'
+        }
+        $legacyPlan=@(& $provisioner @proposalArgs -BackupAccountSid 'S-1-5-20') -join ' '
+        if ($legacyPlan -cne $protectedPlan) { throw 'Explicit legacy provisioning plan changed.' }
+        foreach ($invalidSid in @('S-1-5-18','S-1-5-19','S-1-5-32-544','Everyone','')) {
+            $rejected=$false
+            try { & $provisioner @proposalArgs -BackupAccountSid $invalidSid | Out-Null }
+            catch { $rejected=$_.Exception.Message -match 'explicit local user SID' }
+            if (-not $rejected -or (Test-Path -LiteralPath $root)) {
+                throw 'Provisioner accepted a disallowed SID or wrote files.'
+            }
+        }
+        $dedicatedApprovalDenied=$false
+        try { & $provisioner @proposalArgs -BackupAccountSid $dedicatedSid -Apply | Out-Null }
+        catch { $dedicatedApprovalDenied=$_.Exception.Message -match 'independent release and publisher approval' }
+        if (-not $dedicatedApprovalDenied -or (Test-Path -LiteralPath $root)) {
+            throw 'Dedicated provisioning Apply bypassed independent approval or wrote files.'
+        }
+        $forgedDedicatedApprovalDenied=$false
+        try {
+            & $provisioner @proposalArgs -BackupAccountSid $dedicatedSid -Apply `
+                -ApprovedManifestSHA256 ('A'*64) -TrustedPublisherThumbprint ('B'*40) | Out-Null
+        } catch {
+            $forgedDedicatedApprovalDenied=$_.Exception.Message -match 'Administrative elevation required|installed tools directory|approved publisher'
+        }
+        if (-not $forgedDedicatedApprovalDenied -or (Test-Path -LiteralPath $root)) {
+            throw 'Dedicated provisioning accepted forged approval or wrote files.'
+        }
         $approvalDenied = $false
         try { & $provisioner @proposalArgs -Apply | Out-Null }
         catch { $approvalDenied = $_.Exception.Message -match 'independent release and publisher approval' }

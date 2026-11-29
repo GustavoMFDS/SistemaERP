@@ -15,11 +15,16 @@ param(
     [string]$InstallDir=(Join-Path $env:ProgramFiles 'EsteriumERP'),
     [string]$ApprovedManifestSHA256='',
     [string]$TrustedPublisherThumbprint='',
+    [string]$BackupAccountSid='S-1-5-20',
     [switch]$Apply
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Windows backup configuration requires Windows.' }
+$dedicated=$BackupAccountSid -cne 'S-1-5-20'
+if ($dedicated -and $BackupAccountSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$') {
+    throw 'Dedicated backup identity must be an explicit local user SID.'
+}
 $base=[IO.Path]::GetFullPath((Join-Path $env:ProgramData 'Esterium')).TrimEnd('\')
 $target=Join-Path $base 'BackupConfig'
 $planner=Join-Path $PSScriptRoot 'plan-esterium-backup-config.ps1'
@@ -90,6 +95,9 @@ foreach ($path in @($config.PGPASSFILE,$config.PGSSLROOTCERT,$config.BackupDir))
 }
 if (-not $Apply) {
     Write-Output 'PLAN: stage protected backup configuration using existing credential and CA paths.'
+    if ($dedicated) {
+        Write-Output 'PLAN: dedicated SID will be checked against the local account and protected ACLs on Apply; execution remains disabled.'
+    }
     Write-Output 'PLAN: no files, credentials, database, SMB or scheduled task changed.'
     return
 }
@@ -102,8 +110,12 @@ $staging=Join-Path $base ('.esterium-backup-config-'+[Guid]::NewGuid().ToString(
 $published=$false
 try {
     New-Item -ItemType Directory -Path $staging -ErrorAction Stop | Out-Null
-    & icacls.exe $staging '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-20:(OI)(CI)RX' | Out-Null
+    & icacls.exe $staging '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' ('*'+$BackupAccountSid+':(OI)(CI)RX') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not protect backup configuration staging.' }
+    if ($dedicated) {
+        & icacls.exe $staging '/setowner' '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not assign protected staging ownership.' }
+    }
     $file=Join-Path $staging 'backup-config.json'
     $stream=[IO.File]::Open($file,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
     try {
@@ -111,9 +123,13 @@ try {
         $stream.Write($bytes,0,$bytes.Length)
         $stream.Flush($true)
     } finally { $stream.Dispose() }
-    & icacls.exe $file '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-20:R' | Out-Null
+    & icacls.exe $file '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:F' ('*'+$BackupAccountSid+':R') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not protect backup configuration file.' }
-    & $runner -ConfigFile $file -CheckOnly | Out-Null
+    if ($dedicated) {
+        & icacls.exe $file '/setowner' '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not assign protected configuration ownership.' }
+    }
+    & $runner -ConfigFile $file -BackupAccountSid $BackupAccountSid -CheckOnly | Out-Null
     [IO.Directory]::Move($staging,$target)
     $published=$true
     Write-Output 'PASS: protected backup configuration staged; database, credentials and task unchanged.'
