@@ -330,6 +330,8 @@ try {
     foreach($file in @($fixtureConfig,$fixturePass,$fixtureCA)) {
         $fixtureHashes[$file]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
     }
+    $archiveInitialSddl=(Get-Acl -LiteralPath $fixtureArchive).Sddl
+    # The archive is empty and unique to this disposable fixture.
     # The wrapper is admin-owned and read-only to the probe identity.
     # Only a sanitized result is writable by the fixture account.
     $body=@'
@@ -386,6 +388,55 @@ try {
     } catch [UnauthorizedAccessException] { $denied=$true }
     if(-not $denied){throw 'Protected fixture directory write access was not denied.'}
     [IO.File]::WriteAllText(($Result+'.acl'),'PASS: 3 readable inputs; 3 denied writes; 1 denied directory create.')
+    # Exercise the actual local filesystem operations of the backup writer.
+    # These are inert sentinels, not database dumps or production backups.
+    $archive=Join-Path (Split-Path -Parent $Runner) 'never-created-archives'
+    if(-not [IO.Directory]::Exists($archive)){throw 'Disposable archive missing.'}
+    $temp=Join-Path $archive '.sentinel.tmp'
+    $final=Join-Path $archive 'sentinel.dump'
+    $status=Join-Path $archive 'backup-status.json'
+    $statusTemp=Join-Path $archive '.status.tmp'
+    $lockPath=Join-Path $archive '.esterium-backup.lock'
+    $payload='disposable archive sentinel'
+    $stream=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try{
+        $bytes=[Text.Encoding]::UTF8.GetBytes($payload)
+        $stream.Write($bytes,0,$bytes.Length)
+        $stream.Flush($true)
+    }finally{$stream.Dispose()}
+    $before=(Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash
+    [IO.File]::Move($temp,$final)
+    if([IO.File]::ReadAllText($final) -cne $payload -or (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash -cne $before){
+        throw 'Archive rename or hash verification failed.'
+    }
+    [IO.File]::WriteAllText($status,'old')
+    [IO.File]::WriteAllText($statusTemp,'new')
+    Move-Item -LiteralPath $statusTemp -Destination $status -Force
+    if([IO.File]::ReadAllText($status) -cne 'new' -or [IO.File]::Exists($statusTemp)){throw 'Archive status replacement failed.'}
+    $lock=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try{
+        $contended=$false
+        try{
+            $other=[IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+            $other.Dispose()
+        }catch [IO.IOException]{
+            $cause=$_.Exception
+            while($cause.InnerException){$cause=$cause.InnerException}
+            $contended=$cause -is [IO.IOException] -and ($cause.HResult -band 0xFFFF) -eq 32
+        }
+        if(-not $contended){throw 'Exclusive archive lock did not reject a second open.'}
+    }finally{$lock.Dispose()}
+    foreach($file in @($final,$status,$lockPath)){[IO.File]::Delete($file)}
+    if(@(Get-ChildItem -LiteralPath $archive -Force).Count){throw 'Archive sentinel cleanup incomplete.'}
+    $denied=$false
+    try{[IO.Directory]::CreateDirectory((Join-Path $archive 'unexpected-subdirectory'))|Out-Null}
+    catch [UnauthorizedAccessException]{$denied=$true}
+    if(-not $denied){throw 'Archive subdirectory creation was not denied.'}
+    $denied=$false
+    try{[IO.Directory]::Delete($archive,$false)}
+    catch [UnauthorizedAccessException]{$denied=$true}
+    if(-not $denied -or -not [IO.Directory]::Exists($archive)){throw 'Archive root deletion was not denied.'}
+    [IO.File]::WriteAllText(($Result+'.archive'),'PASS')
     if($PublishedConfig){
         $read=[IO.File]::Open($PublishedConfig,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         try{if($read.Length -lt 1){throw 'Empty published configuration.'}}finally{$read.Dispose()}
@@ -503,6 +554,18 @@ public static class EsteriumBatchLogonDiagnostic {
     }
     if(Test-Path -LiteralPath (Join-Path $protected 'unexpected-write.tmp')){throw 'Unexpected protected directory write.'}
     Write-Output 'PASS: actual Batch token read three protected synthetic inputs; all four write attempts denied; SHA-256 unchanged.'
+    $archiveResult=$result+'.archive'
+    if(-not (Test-Path -LiteralPath $archiveResult -PathType Leaf)){throw 'Missing archive operation result.'}
+    $entry=Get-Item -LiteralPath $archiveResult -Force
+    if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $entry.Length -gt 16 -or [IO.File]::ReadAllText($archiveResult) -cne 'PASS'){
+        throw 'Invalid archive operation result.'
+    }
+    if(-not (Test-Path -LiteralPath $fixtureArchive -PathType Container) -or
+        @(Get-ChildItem -LiteralPath $fixtureArchive -Force).Count -ne 0 -or
+        (Get-Acl -LiteralPath $fixtureArchive).Sddl -cne $archiveInitialSddl){
+        throw 'Archive root, ACL or contents changed unexpectedly.'
+    }
+    Write-Output 'PASS: actual Batch archive create/read/hash/rename/status replace/lock/delete; root deletion and subdirectory creation denied; empty directory and ACL preserved.'
     if($SignedInstalledProvisioning){
         $publishedResult=$result+'.published'
         if(-not (Test-Path -LiteralPath $publishedResult -PathType Leaf)){throw 'Missing published configuration ACL result.'}
