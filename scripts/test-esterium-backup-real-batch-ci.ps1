@@ -28,6 +28,24 @@ $createdTask=$false
 $secret=$null
 $secure=$null
 $failure=$null
+$eventLog='Microsoft-Windows-TaskScheduler/Operational'
+$eventStart=Get-Date
+$logWasEnabled=$null
+function Write-TaskDiagnostics {
+    try {
+        $task=Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+        $info=Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
+        Write-Output ('Task state='+$task.State+'; Enabled='+$task.Settings.Enabled+'; AllowDemandStart='+$task.Settings.AllowDemandStart+'; LastTaskResult='+$info.LastTaskResult+'; LastRunTime='+$info.LastRunTime)
+        $events=@(Get-WinEvent -FilterHashtable @{LogName=$eventLog;StartTime=$eventStart} -ErrorAction SilentlyContinue)
+        foreach($event in $events){
+            $xml=[xml]$event.ToXml()
+            $values=@($xml.Event.EventData.Data)
+            if (@($values | Where-Object { $_.InnerText -eq ('\'+$taskName) }).Count -eq 0) { continue }
+            $codes=@($values | Where-Object {$_.GetAttribute('Name') -in @('ResultCode','ErrorCode','ErrorValue')} | ForEach-Object { $_.InnerText } | Where-Object {$_ -match '^(0x[0-9a-fA-F]+|[0-9]+)$'})
+            Write-Output ('Scheduler event '+$event.Id+'; codes='+($codes -join ','))
+        }
+    } catch { Write-Output 'Scheduler diagnostic unavailable.' }
+}
 function Set-FixtureAcl([string]$path,[string]$grant) {
     & icacls.exe $path '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' $grant | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not protect batch fixture directory.' }
@@ -36,6 +54,12 @@ try {
     if ((Test-Path -LiteralPath $root) -or (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) -or
         (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
         throw 'Unique batch fixture collision.'
+    }
+    $channel=Get-WinEvent -ListLog $eventLog
+    $logWasEnabled=$channel.IsEnabled
+    if (-not $logWasEnabled) {
+        $channel.IsEnabled=$true
+        $channel.SaveChanges()
     }
     $bytes=New-Object byte[] 32
     $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
@@ -88,7 +112,7 @@ try {
     $action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument (
         '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$wrapper+'" -Sid "'+$sid+
         '" -Runner "'+$runner+'" -Result "'+$result+'" -Absent "'+$absent+'"')
-    $settings=New-ScheduledTaskSettingsSet -Disable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+    $settings=New-ScheduledTaskSettingsSet -Disable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
     $identity=New-ScheduledTaskPrincipal -UserId ($env:COMPUTERNAME+'\'+$name) -LogonType Password -RunLevel Limited
     $definition=New-ScheduledTask -Action $action -Principal $identity -Settings $settings
     # Credential stays in process memory; no native CLI password argument,
@@ -97,8 +121,29 @@ try {
     try {
         Register-ScheduledTask -TaskName $taskName -InputObject $definition -User ($env:COMPUTERNAME+'\'+$name) -Password $secret | Out-Null
     } catch { throw 'Disposable Password-logon task registration failed.' }
+    # Check whether Windows itself accepts the account for batch logon.
+    # Do not grant rights or alter security policy as part of this diagnostic.
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class EsteriumBatchLogonDiagnostic {
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    private static extern bool LogonUser(string user,string domain,string password,int logonType,int provider,out IntPtr token);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool CloseHandle(IntPtr handle);
+    public static int Probe(string user,string domain,string password) {
+        IntPtr token;
+        if(!LogonUser(user,domain,password,4,0,out token)) return Marshal.GetLastWin32Error();
+        CloseHandle(token);
+        return 0;
+    }
+}
+"@
+    $batchCode=[EsteriumBatchLogonDiagnostic]::Probe($name,$env:COMPUTERNAME,$secret)
     $secret=$null
     $secure.Dispose(); $secure=$null
+    Write-Output ('Native batch logon result='+$batchCode)
+    if ($batchCode -ne 0) { throw ('Native Windows batch logon failed with Win32 code '+$batchCode) }
     $registered=Get-ScheduledTask -TaskName $taskName
         $registeredSid=$registered.Principal.UserId
     if ($registeredSid -notmatch '^S-1-') {
@@ -112,7 +157,11 @@ try {
     }
     Write-Output 'PASS: disposable task registered disabled with Password logon and Limited run level.'
     Enable-ScheduledTask -TaskName $taskName | Out-Null
-    Start-ScheduledTask -TaskName $taskName
+    $enabled=Get-ScheduledTask -TaskName $taskName
+    if ($enabled.State -eq 'Disabled' -or -not $enabled.Settings.Enabled -or -not $enabled.Settings.AllowDemandStart) {
+        throw 'Disposable task is not ready for an on-demand run.'
+    }
+    Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
     $deadline=[DateTime]::UtcNow.AddSeconds(90)
     do {
         Start-Sleep -Seconds 1
@@ -131,6 +180,7 @@ try {
     Write-Output 'PASS: actual dedicated local account, batch token, no database or network access.'
 } catch {
     $failure=$_.Exception.Message
+    if ($createdTask) { Write-TaskDiagnostics }
 } finally {
     $secret=$null
     if ($null -ne $secure) { $secure.Dispose() }
@@ -149,6 +199,10 @@ try {
             Remove-LocalUser -Name $name
             if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { throw 'Fixture account remains.' }
         } catch { $failure='Fixture account cleanup failed; disposable runner must be discarded.' }
+    }
+    if ($logWasEnabled -eq $false) {
+        try { $channel=Get-WinEvent -ListLog $eventLog; $channel.IsEnabled=$false; $channel.SaveChanges() }
+        catch { $failure='Fixture event log setting cleanup failed.' }
     }
     if ($createdRoot -and (Test-Path -LiteralPath $root)) {
         try { Remove-Item -LiteralPath $root -Recurse -Force } catch { $failure='Fixture directory cleanup failed.' }
