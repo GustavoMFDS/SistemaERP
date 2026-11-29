@@ -246,6 +246,7 @@ try {
         if(Test-Path -LiteralPath $signedTarget){throw 'Signed fixture refuses preexisting BackupConfig.'}
         if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Signed fixture refuses preexisting backup task.'}
         if((Get-Service -Name 'EsteriumERP' -ErrorAction Stop).Status -ne 'Running'){throw 'Signed fixture requires ready installed ERP.'}
+        Write-Output 'STEP: installed signed release verification.'
         & $signedGate -BundleDir $install -ExpectedManifestSHA256 $ApprovedManifestSHA256 -ExpectedPublisherThumbprint $TrustedPublisherThumbprint|Out-Null
         $argsForProvision=@{
             PasswordFile=$fixturePass;RootCertificate=$fixtureCA
@@ -257,6 +258,7 @@ try {
         }
         $inputHashes=@{}
         foreach($inputPath in @($fixturePass,$fixtureCA)){$inputHashes[$inputPath]=(Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash}
+        Write-Output 'STEP: signed provision PLAN and false approval refusal.'
         $plan=@(& $provision @argsForProvision)-join ' '
         if($plan -notmatch 'PLAN: no files, credentials, database, SMB or scheduled task changed'){throw 'Signed provision PLAN failed.'}
         foreach($field in @('ApprovedManifestSHA256','TrustedPublisherThumbprint')){
@@ -268,6 +270,7 @@ try {
             }
             if(-not $denied -or (Test-Path -LiteralPath $signedTarget)){throw 'Signed fixture accepted false approval.'}
         }
+        Write-Output 'STEP: signed provisioning Apply.'
         $apply=@(& $provision @argsForProvision -Apply)-join ' '
         $publishedByFixture=Test-Path -LiteralPath $signedTarget -PathType Container
         if(-not $publishedByFixture -or $apply -notmatch 'PASS: protected backup configuration staged'){throw 'Signed provisioning did not publish.'}
@@ -513,6 +516,13 @@ public static class EsteriumBatchLogonDiagnostic {
     Write-Output 'PASS: actual dedicated local account, batch token, no database or network access.'
 } catch {
     $failure=$_.Exception.Message
+    # Report only source basename and line numbers, not command text,
+    # paths, arguments, usernames or raw stack frames.
+    foreach($frame in @($_.ScriptStackTrace -split '\r?\n' | Select-Object -First 8)){
+        if($frame -match '(?:\\|/)([a-zA-Z0-9_-]+\.ps1): line ([0-9]+)$'){
+            Write-Output ('FIXTURE-TRACE: '+$Matches[1]+':'+$Matches[2])
+        }
+    }
     if ($createdTask) { Write-TaskDiagnostics }
 } finally {
     $secret=$null

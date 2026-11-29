@@ -44,7 +44,7 @@ function Assert-PhysicalPath([string]$Path) {
 }
 function Assert-RestrictedParent([string]$Path) {
     $acl=Get-Acl -LiteralPath $Path
-    $owner=([Security.Principal.NTAccount]::new($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if ($owner -notin @('S-1-5-18','S-1-5-32-544')) {
         throw 'Backup configuration parent must be owned by SYSTEM or Administrators.'
     }
@@ -53,9 +53,9 @@ function Assert-RestrictedParent([string]$Path) {
         [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [Security.AccessControl.FileSystemRights]::TakeOwnership
-    foreach ($ace in $acl.Access) {
+    foreach ($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
         if ($ace.AccessControlType -ne 'Allow') { continue }
-        $sid=$ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        $sid=$ace.IdentityReference.Value
         if ($sid -notin @('S-1-5-18','S-1-5-32-544') -and
             ($ace.FileSystemRights -band $writeMask) -ne 0) {
             throw 'Unapproved identity can modify the backup configuration parent.'

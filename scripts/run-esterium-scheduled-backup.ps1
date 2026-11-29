@@ -259,7 +259,7 @@ function Assert-DedicatedProtectedPath([string]$path) {
             throw 'Dedicated backup protected path crosses a reparse point.'
         }
         $acl = Get-Acl -LiteralPath $cursor
-        $owner = ([Security.Principal.NTAccount]::new($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
         if ($owner -notin $trusted) { throw 'Dedicated backup protected path has an unapproved owner.' }
         $mask = [Security.AccessControl.FileSystemRights]::Delete -bor
             [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
@@ -268,10 +268,10 @@ function Assert-DedicatedProtectedPath([string]$path) {
         if ($first -and -not $entry.PSIsContainer) {
             $mask = $mask -bor [Security.AccessControl.FileSystemRights]::Write
         }
-        foreach ($ace in $acl.Access) {
+        foreach ($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
             if ($ace.AccessControlType -ne 'Allow' -or
                 ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
-            $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+            $sid = $ace.IdentityReference.Value
             if ($sid -notin $trusted -and ($ace.FileSystemRights -band $mask) -ne 0) {
                 throw 'Dedicated backup protected path can be modified or replaced by an unapproved identity.'
             }
@@ -292,7 +292,7 @@ function Assert-DedicatedArchiveCommissioning([string]$path,[string]$approvedSid
     }
     $acl=Get-Acl -LiteralPath $path
     $trusted=@('S-1-5-18','S-1-5-32-544')
-    $owner=([Security.Principal.NTAccount]::new($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+    $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
     if($owner -notin $trusted -or -not $acl.AreAccessRulesProtected){
         throw 'Dedicated archive requires trusted ownership and explicit protected ACL.'
     }
@@ -302,9 +302,9 @@ function Assert-DedicatedArchiveCommissioning([string]$path,[string]$approvedSid
     $childAllowed=$childRequired -bor [Security.AccessControl.FileSystemRights]::Synchronize
     $rootRights=0
     $childRights=0
-    foreach($ace in $acl.Access){
+    foreach($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
         if($ace.AccessControlType -ne 'Allow'){throw 'Dedicated archive commissioning refuses deny ACEs.'}
-        $sid=$ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        $sid=$ace.IdentityReference.Value
         if($sid -in $trusted){continue}
         if($sid -ne $approvedSid){throw 'Dedicated archive grants access to an unapproved identity.'}
         $rights=$ace.FileSystemRights
@@ -330,12 +330,12 @@ function Assert-NoSharedReaders([string]$path, [string]$label) {
     }
     $acl = Get-Acl -LiteralPath $path
     $approvedAccountCanRead = $false
-    foreach ($ace in $acl.Access) {
+    foreach ($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
         if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
         $canRead = ($ace.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData) -ne 0
         # Even write-only rights could alter backups or secrets before the
         # scheduled job reads them, so inspect every Allow ACE, not just reads.
-        try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+        try { $sid = $ace.IdentityReference.Value }
         catch { throw "Cannot inspect all ACL readers for $label." }
         # A blocklist of Everyone/Users/Authenticated Users is insufficient:
         # a domain group or another local account may also read or replace
@@ -379,9 +379,9 @@ function Assert-ProtectedTLSRoot([string]$path) {
         [Security.AccessControl.FileSystemRights]::Delete -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
         [Security.AccessControl.FileSystemRights]::TakeOwnership
-    foreach ($ace in $acl.Access) {
+    foreach ($ace in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
         if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-        try { $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }
+        try { $sid = $ace.IdentityReference.Value }
         catch { throw 'Cannot inspect PostgreSQL root CA ACL identity.' }
         if ($sid -notin @('S-1-5-18', 'S-1-5-32-544') -and
             ($ace.FileSystemRights -band $writes) -ne 0) {
