@@ -337,6 +337,7 @@ try {
     $body=@'
 param([string]$Sid,[string]$Runner,[string]$Result,[string]$Absent,[string]$PublishedConfig)
 $ErrorActionPreference='Stop'
+$stage='identity'
 try {
     # Capture the actual scheduled-process token, not the administrator's
     # token and not a synthetic substitute. Export only bounded SID classes,
@@ -367,6 +368,7 @@ try {
     if (Test-Path -LiteralPath $Absent) { throw 'Probe created a configuration file.' }
     # Prove READ succeeds and opening each protected file for WRITE fails.
     # OpenOrCreate/Delete are intentionally not used on protected inputs.
+    $stage='protected-input'
     $protected=Join-Path (Split-Path -Parent $Runner) 'protected'
     foreach ($name in @('backup-config.json','pgpass.secret','ca.crt')) {
         $path=Join-Path $protected $name
@@ -390,6 +392,7 @@ try {
     [IO.File]::WriteAllText(($Result+'.acl'),'PASS: 3 readable inputs; 3 denied writes; 1 denied directory create.')
     # Exercise the actual local filesystem operations of the backup writer.
     # These are inert sentinels, not database dumps or production backups.
+    $stage='archive-path'
     $archive=Join-Path (Split-Path -Parent $Runner) 'never-created-archives'
     if(-not [IO.Directory]::Exists($archive)){throw 'Disposable archive missing.'}
     $temp=Join-Path $archive '.sentinel.tmp'
@@ -398,23 +401,30 @@ try {
     $statusTemp=Join-Path $archive '.status.tmp'
     $lockPath=Join-Path $archive '.esterium-backup.lock'
     $payload='disposable archive sentinel'
+    $stage='archive-create'
     $stream=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
     try{
         $bytes=[Text.Encoding]::UTF8.GetBytes($payload)
         $stream.Write($bytes,0,$bytes.Length)
         $stream.Flush($true)
     }finally{$stream.Dispose()}
+    $stage='archive-hash'
     $before=(Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash
+    $stage='archive-rename'
     [IO.File]::Move($temp,$final)
     if([IO.File]::ReadAllText($final) -cne $payload -or (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash -cne $before){
         throw 'Archive rename or hash verification failed.'
     }
+    $stage='archive-status-create'
     [IO.File]::WriteAllText($status,'old')
     [IO.File]::WriteAllText($statusTemp,'new')
+    $stage='archive-status-replace'
     Move-Item -LiteralPath $statusTemp -Destination $status -Force
     if([IO.File]::ReadAllText($status) -cne 'new' -or [IO.File]::Exists($statusTemp)){throw 'Archive status replacement failed.'}
+    $stage='archive-lock-open'
     $lock=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try{
+    $stage='archive-lock-contention'
         $contended=$false
         try{
             $other=[IO.File]::Open($lockPath,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
@@ -426,17 +436,22 @@ try {
         }
         if(-not $contended){throw 'Exclusive archive lock did not reject a second open.'}
     }finally{$lock.Dispose()}
+    $stage='archive-file-delete'
     foreach($file in @($final,$status,$lockPath)){[IO.File]::Delete($file)}
     if(@(Get-ChildItem -LiteralPath $archive -Force).Count){throw 'Archive sentinel cleanup incomplete.'}
     $denied=$false
+    $stage='archive-subdir-denial'
     try{[IO.Directory]::CreateDirectory((Join-Path $archive 'unexpected-subdirectory'))|Out-Null}
     catch [UnauthorizedAccessException]{$denied=$true}
     if(-not $denied){throw 'Archive subdirectory creation was not denied.'}
     $denied=$false
+    $stage='archive-root-denial'
     try{[IO.Directory]::Delete($archive,$false)}
     catch [UnauthorizedAccessException]{$denied=$true}
     if(-not $denied -or -not [IO.Directory]::Exists($archive)){throw 'Archive root deletion was not denied.'}
+    $stage='archive-result'
     [IO.File]::WriteAllText(($Result+'.archive'),'PASS')
+    $stage='published-input'
     if($PublishedConfig){
         $read=[IO.File]::Open($PublishedConfig,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         try{if($read.Length -lt 1){throw 'Empty published configuration.'}}finally{$read.Dispose()}
@@ -448,15 +463,19 @@ try {
         if(-not $denied){throw 'Published configuration write permitted.'}
         [IO.File]::WriteAllText(($Result+'.published'),'PASS')
     }
+    $stage='result'
     [IO.File]::WriteAllText($Result,'PASS')
     exit 0
 } catch {
-    $reason=$_.Exception.Message
-    # Only the fixed policy rejection text or a generic marker is exported.
-    if ($reason -notmatch '^(Runtime identity|Runtime token|Dedicated backup|Runtime identity probe)') {
-        $reason='Unexpected probe failure.'
-    }
-    [IO.File]::WriteAllText($Result,('FAIL: '+$reason))
+    # Never export exception text, paths, command lines or credentials.
+    $cause=$_.Exception
+    while($cause.InnerException){$cause=$cause.InnerException}
+    $kind='other'
+    if($cause -is [UnauthorizedAccessException]){$kind='access-denied'}
+    elseif($cause -is [IO.IOException]){$kind='io'}
+    elseif($cause -is [System.Management.Automation.RuntimeException]){$kind='policy'}
+    $code=$cause.HResult -band 0xFFFF
+    [IO.File]::WriteAllText($Result,('FAIL: stage='+$stage+' kind='+$kind+' code='+$code))
     exit 1
 }
 '@
@@ -539,7 +558,14 @@ public static class EsteriumBatchLogonDiagnostic {
         }).Count -ne 0) { throw 'Invalid token diagnostic format.' }
         $tokenLines | ForEach-Object { Write-Output ('TOKEN '+$_) }
     } else { throw 'Scheduled token inventory missing.' }
+    $resultEntry=Get-Item -LiteralPath $result -Force
+    if($resultEntry.PSIsContainer -or ($resultEntry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $resultEntry.Length -gt 160){
+        throw 'Unsafe batch result.'
+    }
     $message=[IO.File]::ReadAllText($result)
+    if($message -cne 'PASS' -and $message -cnotmatch '^FAIL: stage=(identity|protected-input|archive-path|archive-create|archive-hash|archive-rename|archive-status-create|archive-status-replace|archive-lock-open|archive-lock-contention|archive-file-delete|archive-subdir-denial|archive-root-denial|archive-result|published-input|result) kind=(access-denied|io|policy|other) code=[0-9]{1,5}$'){
+        throw 'Invalid batch result format.'
+    }
     if ($message -cne 'PASS' -or $info.LastTaskResult -ne 0 -or $state -ne 'Ready') {
         throw ('Real batch identity probe failed: '+$message+'; scheduler code '+$info.LastTaskResult)
     }
