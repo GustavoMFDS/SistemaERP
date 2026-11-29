@@ -147,6 +147,8 @@ try {
     New-Item -ItemType Directory -Path $root | Out-Null
     $createdRoot=$true
     Set-FixtureAcl $root ('*'+$sid+':(OI)(CI)RX')
+    & icacls.exe $root '/setowner' '*S-1-5-32-544' | Out-Null
+    if($LASTEXITCODE -ne 0){throw 'Fixture root owner failed.'}
     New-Item -ItemType Directory -Path $outDir | Out-Null
     Set-FixtureAcl $outDir ('*'+$sid+':(OI)(CI)M')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run-esterium-scheduled-backup.ps1') -Destination $runner
@@ -160,7 +162,28 @@ try {
     $fixtureConfig=Join-Path $protected 'backup-config.json'
     $fixturePass=Join-Path $protected 'pgpass.secret'
     $fixtureCA=Join-Path $protected 'ca.crt'
-    [IO.File]::WriteAllText($fixtureConfig,'{"fixture":"synthetic"}')
+    # The installed-tools layout is simulated only in the controller's
+    # process environment. No installed files or binaries are executed.
+    $fixtureProgramFiles=Join-Path $protected 'ProgramFiles'
+    $fixtureBin=Join-Path $fixtureProgramFiles 'PostgreSQL\16\bin'
+    [IO.Directory]::CreateDirectory($fixtureBin)|Out-Null
+    foreach($dir in @($fixtureProgramFiles,(Join-Path $fixtureProgramFiles 'PostgreSQL'),(Join-Path $fixtureProgramFiles 'PostgreSQL\16'),$fixtureBin)){
+        & icacls.exe $dir '/setowner' '*S-1-5-32-544'|Out-Null
+        if($LASTEXITCODE -ne 0){throw 'Fixture tools directory owner failed.'}
+    }
+    foreach($exe in @('pg_dump.exe','pg_restore.exe','psql.exe')){
+        $file=Join-Path $fixtureBin $exe
+        [IO.File]::WriteAllText($file,'synthetic-not-executable')
+        & icacls.exe $file '/setowner' '*S-1-5-32-544'|Out-Null
+        if($LASTEXITCODE -ne 0){throw 'Fixture tool owner failed.'}
+    }
+    $fixtureArchive=Join-Path $root 'never-created-archives'
+    $fixtureSettings=[ordered]@{
+        PGHOST='localhost'; PGPORT='5432'; PGUSER='esterium_backup'; PGDATABASE='esterium'
+        PGPASSFILE=$fixturePass; PGSSLROOTCERT=$fixtureCA; PostgresBin=$fixtureBin
+        BackupDir=$fixtureArchive; ExternalBackupDir='\\not-contacted.invalid\backup'; RetentionDays=14
+    }
+    [IO.File]::WriteAllText($fixtureConfig,($fixtureSettings|ConvertTo-Json -Compress))
     [IO.File]::WriteAllText($fixturePass,'synthetic-not-a-password')
     [IO.File]::WriteAllText($fixtureCA,'synthetic-not-a-certificate')
     foreach($file in @($fixtureConfig,$fixturePass,$fixtureCA)) {
@@ -169,6 +192,36 @@ try {
         & icacls.exe $file '/setowner' '*S-1-5-32-544' | Out-Null
         if($LASTEXITCODE -ne 0){throw 'Fixture protected input owner failed.'}
     }
+    $savedProgramFiles=$env:ProgramFiles
+    try {
+        $env:ProgramFiles=$fixtureProgramFiles
+        $check=@(& $runner -ConfigFile $fixtureConfig -BackupAccountSid $sid -CheckOnly) -join ' '
+        if($check -notmatch 'PASS: protected backup task configuration validated; no database, share or scheduler accessed'){
+            throw 'Dedicated protected configuration CheckOnly did not pass.'
+        }
+        $registration=Join-Path $PSScriptRoot 'register-esterium-backup-task.ps1'
+        $plan=@(& $registration -ConfigFile $fixtureConfig -BackupAccountSid $sid -InstallDir (Join-Path $fixtureProgramFiles 'EsteriumERP')) -join ' '
+        if($plan -notmatch 'dedicated local SID; Password logon; Limited run level; initially disabled' -or
+            $plan -notmatch 'actual registration and dedicated backup execution are not enabled'){
+            throw 'Dedicated registration plan did not pass.'
+        }
+        if(Test-Path -LiteralPath $fixtureArchive){throw 'Plan created archive directory.'}
+        if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Plan created a production-named task.'}
+        Write-Output 'PASS: full dedicated CheckOnly and registration PLAN with synthetic protected inputs.'
+        # Inject a forbidden reader, verify fail closed, restore exact ACL.
+        $originalAcl=Get-Acl -LiteralPath $fixturePass
+        try {
+            & icacls.exe $fixturePass '/grant:r' '*S-1-5-32-545:R'|Out-Null
+            if($LASTEXITCODE -ne 0){throw 'Fixture negative ACL setup failed.'}
+            $denied=$false
+            try { & $runner -ConfigFile $fixtureConfig -BackupAccountSid $sid -CheckOnly|Out-Null }
+            catch { $denied=$_.Exception.Message -match 'unapproved Windows identity' }
+            if(-not $denied){throw 'Dedicated CheckOnly accepted forbidden credential reader.'}
+        } finally { Set-Acl -LiteralPath $fixturePass -AclObject $originalAcl }
+        $check=@(& $runner -ConfigFile $fixtureConfig -BackupAccountSid $sid -CheckOnly) -join ' '
+        if($check -notmatch 'PASS: protected backup task configuration validated'){throw 'Restored ACL was rejected.'}
+        Write-Output 'PASS: forbidden credential reader rejected; restored ACL accepted.'
+    } finally { $env:ProgramFiles=$savedProgramFiles }
     $fixtureHashes=@{}
     foreach($file in @($fixtureConfig,$fixturePass,$fixtureCA)) {
         $fixtureHashes[$file]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
