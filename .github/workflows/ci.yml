@@ -220,6 +220,20 @@ jobs:
         shell: pwsh
         run: ./scripts/test-esterium-backup-task.ps1
 
+
+  local-backup-real-batch-identity:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify real dedicated local-user batch identity in disposable Windows CI
+        shell: powershell
+        run: ./scripts/test-esterium-backup-real-batch-ci.ps1
+
   local-external-backup-tests:
     runs-on: windows-2025
     steps:
