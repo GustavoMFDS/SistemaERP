@@ -242,6 +242,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/test-verified-external-backup.ps1
+          ./scripts/test-esterium-smb-pilot-server.ps1
 
   local-windows-migrator-cli-smoke:
     runs-on: windows-2025

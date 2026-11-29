@@ -164,3 +164,16 @@ Nao habilita Apply nem prova rejeicao de substituicao concorrente.
 ## Incremento 23 - candidato de registro assinado create-only
 
 Head 6e6645e9: CI 46316507815 21/21 e Setup 46316507734 6 aprovados/4 skips; labs ZIP 141514497803 e EDB 141514497834 confirmaram PLAN instalado, Apply bloqueado, negativos, registro diario separado e archive. Candidato novo: Apply dedicado somente em full-install CI assinado descartavel, opt-in RegisterDisabledDedicated e PSCredential em memoria. Preflight bundle, archive, SID/conta e LogonUser Batch; sem conceder direitos no registrador. API Schedule.Service RegisterTaskDefinition flags 0x32 (CREATE, DONT_ADD_PRINCIPAL_ACE, IGNORE_REGISTRATION_TRIGGERS), disabled, Password/Limited, ACL protegida SYSTEM/Administrators, readback de definicao e ACL. Fixture assinado testa falsas aprovacoes, credencial com nome divergente, criacao, estado/LastRunTime, repeticao e XML inalterado, limpeza; nenhum backup ou SMB. AST dos dois scripts, guardas do host e diff check aprovados; COM/readback e negativos precisam de CI. Guardas de ambiente sao controle de escopo e nao fronteira de seguranca; assinatura e aprovacao continuam obrigatorias. Nao autoriza registro fisico, ativacao, runtime ou SMB. Referencia Microsoft: https://learn.microsoft.com/en-us/windows/win32/taskschd/taskfolder-registertaskdefinition. NVMe: 5 resets desde boot, tres novos; manter testes pesados hospedados.
+
+## Incremento 24 - registro assinado aprovado e observador SMB
+
+Head 3158447a: CI 46319996582 21/21; Setup 46319996672 6 aprovados/4
+skips; EDB 141525646345 e ZIP 141525646556 PASS create-only assinado,
+recusa aprovacoes/credencial divergente/repeticao, disabled e cleanup.
+Registro ainda restrito ao full-install CI; runtime dedicado bloqueado.
+Novo observador local do servidor e runbook de piloto: correlacao de
+handle/sessao, conta e cliente esperados, SMB 3.x criptografado; AST e dez
+casos sinteticos PASS, sem executar cmdlets SMB. Teste incluido no CI
+externo. Nao prova ACL, escrita, persistencia ou hardware distintos; cliente
+de piloto e autorizacao dos dois equipamentos ainda pendentes. Host sem
+novos resets desde ultima consulta (5 desde boot).
