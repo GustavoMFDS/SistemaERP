@@ -479,6 +479,11 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     & $completeInstaller @installArgs
     Assert-InstalledServices
     Wait-ERPReady $httpsPort 120
+    # Reuse the already validated disposable Batch fixture against the actual
+    # signed installation. Run Windows PowerShell to match the scheduler.
+    $batchFixture=Join-Path $repo 'scripts\test-esterium-backup-real-batch-ci.ps1'
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -File $batchFixture -SignedInstalledProvisioning -ApprovedManifestSHA256 $manifestSHA256 -TrustedPublisherThumbprint $signerThumbprint
+    if($LASTEXITCODE -ne 0){throw 'Signed dedicated backup provisioning fixture failed.'}
     # Inspect through the installed CLI and protected URL; no password or
     # database connection string is passed as a command-line value.
     $inspectExe=Join-Path $env:ProgramFiles 'EsteriumERP\tools\esterium-bootstrap-admin.exe'

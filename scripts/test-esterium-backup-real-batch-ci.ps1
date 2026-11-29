@@ -1,10 +1,21 @@
 #requires -Version 5.1
-# Disposable hosted Windows only. Never contact PostgreSQL, SMB or install ERP.
+# Disposable hosted Windows only. Never contact PostgreSQL or SMB.
+param(
+    [switch]$SignedInstalledProvisioning,
+    [string]$ApprovedManifestSHA256='',
+    [string]$TrustedPublisherThumbprint=''
+)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:OS -ne 'Windows_NT') {
     throw 'Real batch identity fixture requires disposable GitHub-hosted Windows.'
+}
+if ($SignedInstalledProvisioning -and (
+    $env:ESTERIUM_FULL_INSTALL_DISPOSABLE_CI -ne '1' -or
+    $ApprovedManifestSHA256 -cnotmatch '^[A-Fa-f0-9]{64}$' -or
+    $TrustedPublisherThumbprint -cnotmatch '^[A-Fa-f0-9]{40}$')) {
+    throw 'Signed backup provisioning fixture requires trusted disposable full-install lab approval.'
 }
 $id=[Security.Principal.WindowsIdentity]::GetCurrent()
 try {
@@ -29,6 +40,10 @@ $createdTask=$false
 $secret=$null
 $secure=$null
 $failure=$null
+$publishedByFixture=$false
+$publishedConfig=''
+$publishedHash=''
+$signedTarget=Join-Path $env:ProgramData 'Esterium\BackupConfig'
 $eventLog='Microsoft-Windows-TaskScheduler/Operational'
 $eventStart=Get-Date
 $logWasEnabled=$null
@@ -222,6 +237,56 @@ try {
         if($check -notmatch 'PASS: protected backup task configuration validated'){throw 'Restored ACL was rejected.'}
         Write-Output 'PASS: forbidden credential reader rejected; restored ACL accepted.'
     } finally { $env:ProgramFiles=$savedProgramFiles }
+    if($SignedInstalledProvisioning){
+        $install=Join-Path $env:ProgramFiles 'EsteriumERP'
+        $tools=Join-Path $install 'tools'
+        $signedRunner=Join-Path $tools 'run-esterium-scheduled-backup.ps1'
+        $provision=Join-Path $tools 'provision-esterium-backup-config.ps1'
+        $signedGate=Join-Path $tools 'check-esterium-signed-release.ps1'
+        if(Test-Path -LiteralPath $signedTarget){throw 'Signed fixture refuses preexisting BackupConfig.'}
+        if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Signed fixture refuses preexisting backup task.'}
+        if((Get-Service -Name 'EsteriumERP' -ErrorAction Stop).Status -ne 'Running'){throw 'Signed fixture requires ready installed ERP.'}
+        & $signedGate -BundleDir $install -ExpectedManifestSHA256 $ApprovedManifestSHA256 -ExpectedPublisherThumbprint $TrustedPublisherThumbprint|Out-Null
+        $argsForProvision=@{
+            PasswordFile=$fixturePass;RootCertificate=$fixtureCA
+            ExternalBackupDir='\\not-contacted.invalid\backup'
+            PostgresBin=(Join-Path $env:ProgramFiles 'PostgreSQL\16\bin')
+            BackupDir=$fixtureArchive;InstallDir=$install
+            BackupAccountSid=$sid;ApprovedManifestSHA256=$ApprovedManifestSHA256
+            TrustedPublisherThumbprint=$TrustedPublisherThumbprint
+        }
+        $inputHashes=@{}
+        foreach($inputPath in @($fixturePass,$fixtureCA)){$inputHashes[$inputPath]=(Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash}
+        $plan=@(& $provision @argsForProvision)-join ' '
+        if($plan -notmatch 'PLAN: no files, credentials, database, SMB or scheduled task changed'){throw 'Signed provision PLAN failed.'}
+        foreach($field in @('ApprovedManifestSHA256','TrustedPublisherThumbprint')){
+            $bad=$argsForProvision.Clone()
+            $bad[$field]='0'*$bad[$field].Length
+            $denied=$false
+            try {& $provision @bad -Apply|Out-Null} catch {
+                $denied=$_.Exception.Message -match 'approved publisher|approved SHA-256|independently approved|independent release'
+            }
+            if(-not $denied -or (Test-Path -LiteralPath $signedTarget)){throw 'Signed fixture accepted false approval.'}
+        }
+        $apply=@(& $provision @argsForProvision -Apply)-join ' '
+        $publishedByFixture=Test-Path -LiteralPath $signedTarget -PathType Container
+        if(-not $publishedByFixture -or $apply -notmatch 'PASS: protected backup configuration staged'){throw 'Signed provisioning did not publish.'}
+        $publishedConfig=Join-Path $signedTarget 'backup-config.json'
+        $publishedHash=(Get-FileHash -LiteralPath $publishedConfig -Algorithm SHA256).Hash
+        $check=@(& $signedRunner -ConfigFile $publishedConfig -BackupAccountSid $sid -CheckOnly)-join ' '
+        if($check -notmatch 'PASS: protected backup task configuration validated'){throw 'Installed signed CheckOnly failed.'}
+        $repeatDenied=$false
+        try{& $provision @argsForProvision -Apply|Out-Null}catch{$repeatDenied=$_.Exception.Message -match 'already exists; refusing replacement'}
+        if(-not $repeatDenied -or (Get-FileHash -LiteralPath $publishedConfig -Algorithm SHA256).Hash -cne $publishedHash){throw 'Signed provisioning replaced existing config.'}
+        foreach($inputPath in $inputHashes.Keys){
+            if((Get-FileHash -LiteralPath $inputPath -Algorithm SHA256).Hash -cne $inputHashes[$inputPath]){throw 'Signed provision changed input bytes.'}
+        }
+        if(Test-Path -LiteralPath $fixtureArchive){throw 'Signed provision created archives.'}
+        if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Signed provision registered a backup task.'}
+        $staging=@(Get-ChildItem -LiteralPath (Split-Path -Parent $signedTarget) -Filter '.esterium-backup-config-*' -Force)
+        if($staging.Count -ne 0){throw 'Signed provision left staging directories.'}
+        Write-Output 'PASS: signed installed provision PLAN, false approval refusal, atomic publication, installed CheckOnly and repeat refusal.'
+    }
     $fixtureHashes=@{}
     foreach($file in @($fixtureConfig,$fixturePass,$fixtureCA)) {
         $fixtureHashes[$file]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
@@ -229,7 +294,7 @@ try {
     # The wrapper is admin-owned and read-only to the probe identity.
     # Only a sanitized result is writable by the fixture account.
     $body=@'
-param([string]$Sid,[string]$Runner,[string]$Result,[string]$Absent)
+param([string]$Sid,[string]$Runner,[string]$Result,[string]$Absent,[string]$PublishedConfig)
 $ErrorActionPreference='Stop'
 try {
     # Capture the actual scheduled-process token, not the administrator's
@@ -282,6 +347,17 @@ try {
     } catch [UnauthorizedAccessException] { $denied=$true }
     if(-not $denied){throw 'Protected fixture directory write access was not denied.'}
     [IO.File]::WriteAllText(($Result+'.acl'),'PASS: 3 readable inputs; 3 denied writes; 1 denied directory create.')
+    if($PublishedConfig){
+        $read=[IO.File]::Open($PublishedConfig,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try{if($read.Length -lt 1){throw 'Empty published configuration.'}}finally{$read.Dispose()}
+        $denied=$false
+        try{
+            $write=[IO.File]::Open($PublishedConfig,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+            $write.Dispose()
+        }catch [UnauthorizedAccessException]{$denied=$true}
+        if(-not $denied){throw 'Published configuration write permitted.'}
+        [IO.File]::WriteAllText(($Result+'.published'),'PASS')
+    }
     [IO.File]::WriteAllText($Result,'PASS')
     exit 0
 } catch {
@@ -298,6 +374,9 @@ try {
     $action=New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Argument (
         '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$wrapper+'" -Sid "'+$sid+
         '" -Runner "'+$runner+'" -Result "'+$result+'" -Absent "'+$absent+'"')
+    if($SignedInstalledProvisioning){
+        $action=New-ScheduledTaskAction -Execute $action.Execute -Argument ($action.Arguments+' -PublishedConfig "'+$publishedConfig+'"')
+    }
     $settings=New-ScheduledTaskSettingsSet -Disable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
     $identity=New-ScheduledTaskPrincipal -UserId ($env:COMPUTERNAME+'\'+$name) -LogonType Password -RunLevel Limited
     $definition=New-ScheduledTask -Action $action -Principal $identity -Settings $settings
@@ -385,6 +464,16 @@ public static class EsteriumBatchLogonDiagnostic {
     }
     if(Test-Path -LiteralPath (Join-Path $protected 'unexpected-write.tmp')){throw 'Unexpected protected directory write.'}
     Write-Output 'PASS: actual Batch token read three protected synthetic inputs; all four write attempts denied; SHA-256 unchanged.'
+    if($SignedInstalledProvisioning){
+        $publishedResult=$result+'.published'
+        if(-not (Test-Path -LiteralPath $publishedResult -PathType Leaf)){throw 'Missing published configuration ACL result.'}
+        $entry=Get-Item -LiteralPath $publishedResult -Force
+        if(($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $entry.Length -gt 16 -or [IO.File]::ReadAllText($publishedResult) -cne 'PASS'){
+            throw 'Invalid published configuration ACL result.'
+        }
+        if((Get-FileHash -LiteralPath $publishedConfig -Algorithm SHA256).Hash -cne $publishedHash){throw 'Published configuration bytes changed.'}
+        Write-Output 'PASS: actual Batch token read signed-provisioned configuration; write denied; SHA-256 preserved.'
+    }
     Write-Output 'PASS: actual dedicated local account, batch token, no database or network access.'
 } catch {
     $failure=$_.Exception.Message
@@ -401,6 +490,21 @@ public static class EsteriumBatchLogonDiagnostic {
             }
             if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw 'Fixture task remains.' }
         } catch { $failure='Fixture task cleanup failed; disposable runner must be discarded.' }
+    }
+    if($publishedByFixture){
+        try{
+            $dir=Get-Item -LiteralPath $signedTarget -Force
+            $files=@(Get-ChildItem -LiteralPath $signedTarget -Force)
+            if(($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $files.Count -ne 1 -or
+                $files[0].Name -cne 'backup-config.json' -or $files[0].PSIsContainer -or
+                ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){
+                throw 'Unexpected published fixture contents.'
+            }
+            Remove-Item -LiteralPath $files[0].FullName -Force
+            [IO.Directory]::Delete($signedTarget,$false)
+            if(Test-Path -LiteralPath $signedTarget){throw 'Signed fixture directory remains.'}
+            Write-Output 'PASS: signed fixture configuration removed.'
+        }catch{$failure='Signed fixture configuration cleanup failed; discard runner.'}
     }
     if ($grantedBatchRight) {
         try {
