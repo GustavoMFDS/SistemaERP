@@ -53,6 +53,8 @@ function Write-FixtureBundle([string]$path, [int]$migrationCount, [string]$serve
         'register-esterium-backup-task.ps1',
         'check-esterium-lan-rotation-baseline.ps1',
         'rotate-esterium-lan-https.ps1',
+        'plan-esterium-backup-config.ps1',
+        'provision-esterium-backup-config.ps1',
         'check-esterium-windows-host.ps1',
         'unregister-esterium-windows-service.ps1',
         'check-esterium-local-dependencies.ps1',
@@ -91,6 +93,7 @@ function Write-FixtureBundle([string]$path, [int]$migrationCount, [string]$serve
     [IO.File]::WriteAllText((Join-Path $path 'tools\esterium-pg-tls-certgen.exe'), 'synthetic migrate stub never executed')
     [IO.File]::WriteAllText((Join-Path $path 'tools\esterium-lan-tls-preflight.exe'), 'synthetic migrate stub never executed')
     [IO.File]::WriteAllText((Join-Path $path 'tools\esterium-bootstrap-admin.exe'), 'synthetic admin bootstrap stub never executed')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage-esterium-postgres-backup-role.sql') -Destination (Join-Path $path 'tools\stage-esterium-postgres-backup-role.sql')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../backend/seed/seed.prod.sql') -Destination (Join-Path $path 'tools\seed.prod.sql')
     for ($i = 1; $i -le $migrationCount; $i++) {
         $prefix = '{0:d4}_ci_fixture' -f $i

@@ -44,6 +44,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $tools 'esterium-pg-tls-certgen.exe'), 'synthetic-signer-never-executed')
     [IO.File]::WriteAllText((Join-Path $tools 'esterium-lan-tls-preflight.exe'), 'synthetic-signer-never-executed')
     [IO.File]::WriteAllText((Join-Path $tools 'esterium-bootstrap-admin.exe'), 'synthetic-CLI-never-executed')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage-esterium-postgres-backup-role.sql') -Destination (Join-Path $tools 'stage-esterium-postgres-backup-role.sql')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../backend/seed/seed.prod.sql') -Destination (Join-Path $tools 'seed.prod.sql')
     foreach ($name in @(
         'register-esterium-windows-service.ps1',
@@ -56,6 +57,8 @@ try {
     'register-esterium-backup-task.ps1',
     'check-esterium-lan-rotation-baseline.ps1',
     'rotate-esterium-lan-https.ps1',
+    'plan-esterium-backup-config.ps1',
+    'provision-esterium-backup-config.ps1',
     'check-esterium-windows-host.ps1',
     'unregister-esterium-windows-service.ps1',
     'check-esterium-local-dependencies.ps1',
@@ -281,6 +284,8 @@ try {
         'tools\register-esterium-backup-task.ps1',
         'tools\check-esterium-lan-rotation-baseline.ps1',
         'tools\rotate-esterium-lan-https.ps1',
+        'tools\plan-esterium-backup-config.ps1',
+        'tools\provision-esterium-backup-config.ps1',
         'tools\check-esterium-windows-host.ps1',
         'tools\unregister-esterium-windows-service.ps1',
         'tools\check-esterium-local-dependencies.ps1',
