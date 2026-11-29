@@ -93,3 +93,53 @@ Head 36fccfd2: CI 46309836808 success 21/21; Setup 46309836931 success (6 aprova
 ## Incremento 19 - recusa nativa da exclusao da raiz
 
 CI geral 46311634063 concluiu 20/21, falha exclusiva do fixture Batch; ZIP assinado 46311634057 confirmou provisionamento antes de falhar no fixture operacional. Diagnostico isolado 46312362505 job 141501441227, head 8d688315, localizou archive-root-denial kind=io code=5664. Todas as operacoes anteriores do wrapper chegaram ao proximo estagio, inclusive recusa de subdiretorio. IOException generica da API .NET nao demonstra acesso negado. Novo teste chama RemoveDirectoryW exclusivamente na raiz vazia descartavel e exige codigo Win32 5 e raiz preservada, sem mudar ACL. AST principal/wrapper, guarda do host e diff check PASS. Causa e correcao ainda dependem do novo ensaio isolado. Workflow temporario nao integra PR principal.
+
+## Incremento 20 - evidencia operacional e proximo gate de registro
+
+Diagnostico isolado 46312714871 job 141502538514, head 2e093b4d:
+PASS de todas as operacoes do archive sob token Batch real, incluindo recusa
+nativa Win32 5 na exclusao da raiz, recusa de subdiretorio, diretorio vazio,
+SDDL preservado, inputs protegidos e revogacao do direito Batch. O blob do
+script e 739637cccd33d9c0ce774b4c4714c69905c1d13a, igual ao candidato 01c8487e.
+O teste nao executou PostgreSQL nem SMB. Candidato anterior 6e0c8bfc: CI
+46311634063 20/21; EDB e ZIP confirmaram provisionamento mas falharam no
+teste antigo da raiz. Setup integrado ainda em andamento na consulta.
+O workflow isolado e auxiliar e nao deve ser incorporado ao produto.
+
+### Gate seguinte: registro assinado, inicialmente desativado
+
+A seguir, demonstrar em laboratorio hospedado descartavel, sem habilitar
+execucao dedicada de backup:
+
+1. Preflight: validar bundle instalado por manifest SHA-256 e publisher
+   independentes, configuracao protegida, SID local explicito e comissionamento
+   do archive. Recusar tarefa existente e caminhos ambiguos; nenhuma mudanca
+   de ACL ou de direitos de logon no host real.
+2. Separar o teste de registro diario desativado do teste manual Batch:
+   registrar tarefa descartavel com trigger diario, Password, Limited,
+   IgnoreNew, StartWhenAvailable e limite de tres horas. Nao habilitar nem
+   iniciar essa tarefa. O ensaio Batch existente usa outra tarefa manual.
+3. Credencial fornecida em memoria pelo controlador descartavel, nunca em
+   argumentos nativos, XML exportado, config, stdout ou logs. No produto,
+   exigir fluxo administrativo explicito de credencial e consentimento;
+   nao buscar senha do usuario nem alterar politica automaticamente.
+4. Readback: SID efetivo, tipo de logon, nivel, estado desativado e
+   Settings.Enabled false, uma acao e um trigger, executavel absoluto de
+   Windows PowerShell, argumentos somente com paths protegidos e SID,
+   horario correto e settings conforme definidos. Confirmar ausencia de
+   senha e de argumentos extras; verificar que tarefa nao executou.
+5. Negativos: digest/editor incorretos, SID divergente, conta nao aprovada,
+   archive nao comissionado, tentativa de substituir tarefa existente.
+   Nenhum negativo deve criar tarefa ou modificar definicao anterior.
+6. Limpeza: remover somente a tarefa unica criada pelo fixture, verificar
+   ausencia, revogar somente o direito Batch concedido ao SID descartavel e
+   remover conta/arquivos do fixture. Nao publicar um mecanismo que altere
+   identidade ou permissao de uma tarefa existente.
+7. Somente depois da prova hospedada assinada e revisao, considerar Apply
+   dedicado desativado. A ativacao e o runtime de backup permanecem
+   bloqueados ate prova SMB entre dois computadores reais, privilegios
+   PostgreSQL/TLS e restauracao operacional. Nao tratar a conta local,
+   a prova Batch ou o provisionamento como prova de autenticacao SMB.
+
+Este e um plano de aceite, nao uma afirmacao de que o registro dedicado
+de producao foi implementado ou aprovado.
