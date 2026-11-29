@@ -150,6 +150,29 @@ try {
     New-Item -ItemType Directory -Path $outDir | Out-Null
     Set-FixtureAcl $outDir ('*'+$sid+':(OI)(CI)M')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'run-esterium-scheduled-backup.ps1') -Destination $runner
+    # Isolated protected input fixture. Do not impersonate or invoke PostgreSQL;
+    # validate the actual filesystem ACL under the scheduled account instead.
+    $protected=Join-Path $root 'protected'
+    New-Item -ItemType Directory -Path $protected | Out-Null
+    Set-FixtureAcl $protected ('*'+$sid+':(OI)(CI)RX')
+    & icacls.exe $protected '/setowner' '*S-1-5-32-544' | Out-Null
+    if($LASTEXITCODE -ne 0){throw 'Fixture protected directory owner failed.'}
+    $fixtureConfig=Join-Path $protected 'backup-config.json'
+    $fixturePass=Join-Path $protected 'pgpass.secret'
+    $fixtureCA=Join-Path $protected 'ca.crt'
+    [IO.File]::WriteAllText($fixtureConfig,'{"fixture":"synthetic"}')
+    [IO.File]::WriteAllText($fixturePass,'synthetic-not-a-password')
+    [IO.File]::WriteAllText($fixtureCA,'synthetic-not-a-certificate')
+    foreach($file in @($fixtureConfig,$fixturePass,$fixtureCA)) {
+        & icacls.exe $file '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:F' ('*'+$sid+':R') | Out-Null
+        if($LASTEXITCODE -ne 0){throw 'Fixture protected input ACL failed.'}
+        & icacls.exe $file '/setowner' '*S-1-5-32-544' | Out-Null
+        if($LASTEXITCODE -ne 0){throw 'Fixture protected input owner failed.'}
+    }
+    $fixtureHashes=@{}
+    foreach($file in @($fixtureConfig,$fixturePass,$fixtureCA)) {
+        $fixtureHashes[$file]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+    }
     # The wrapper is admin-owned and read-only to the probe identity.
     # Only a sanitized result is writable by the fixture account.
     $body=@'
@@ -183,6 +206,29 @@ try {
         throw 'Unexpected identity probe result.'
     }
     if (Test-Path -LiteralPath $Absent) { throw 'Probe created a configuration file.' }
+    # Prove READ succeeds and opening each protected file for WRITE fails.
+    # OpenOrCreate/Delete are intentionally not used on protected inputs.
+    $protected=Join-Path (Split-Path -Parent $Runner) 'protected'
+    foreach ($name in @('backup-config.json','pgpass.secret','ca.crt')) {
+        $path=Join-Path $protected $name
+        $read=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try { if($read.Length -lt 1){throw 'Empty synthetic input.'} }
+        finally { $read.Dispose() }
+        $denied=$false
+        try {
+            $write=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+            $write.Dispose()
+        } catch [UnauthorizedAccessException] { $denied=$true }
+        if(-not $denied){throw 'Protected fixture input write access was not denied.'}
+    }
+    $denied=$false
+    $newPath=Join-Path $protected 'unexpected-write.tmp'
+    try {
+        $write=[IO.File]::Open($newPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        $write.Dispose()
+    } catch [UnauthorizedAccessException] { $denied=$true }
+    if(-not $denied){throw 'Protected fixture directory write access was not denied.'}
+    [IO.File]::WriteAllText(($Result+'.acl'),'PASS: 3 readable inputs; 3 denied writes; 1 denied directory create.')
     [IO.File]::WriteAllText($Result,'PASS')
     exit 0
 } catch {
@@ -276,6 +322,16 @@ public static class EsteriumBatchLogonDiagnostic {
         throw ('Real batch identity probe failed: '+$message+'; scheduler code '+$info.LastTaskResult)
     }
     if (Test-Path -LiteralPath $absent) { throw 'Probe wrote a configuration file.' }
+    $aclPath=$result+'.acl'
+    if(-not (Test-Path -LiteralPath $aclPath -PathType Leaf)){throw 'Missing protected ACL result.'}
+    $aclFile=Get-Item -LiteralPath $aclPath -Force
+    if(($aclFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $aclFile.Length -gt 256){throw 'Unsafe protected ACL result.'}
+    if([IO.File]::ReadAllText($aclPath) -cne 'PASS: 3 readable inputs; 3 denied writes; 1 denied directory create.'){throw 'Unexpected protected ACL result.'}
+    foreach($file in $fixtureHashes.Keys){
+        if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -cne $fixtureHashes[$file]){throw 'Protected input bytes changed.'}
+    }
+    if(Test-Path -LiteralPath (Join-Path $protected 'unexpected-write.tmp')){throw 'Unexpected protected directory write.'}
+    Write-Output 'PASS: actual Batch token read three protected synthetic inputs; all four write attempts denied; SHA-256 unchanged.'
     Write-Output 'PASS: actual dedicated local account, batch token, no database or network access.'
 } catch {
     $failure=$_.Exception.Message
