@@ -8,7 +8,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$ConfigFile,
     [switch]$CheckOnly,
-    [string]$BackupAccountSid = 'S-1-5-20'
+    [string]$BackupAccountSid = 'S-1-5-20',
+    [switch]$CheckRuntimeIdentity
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -19,6 +20,41 @@ function Assert-DedicatedLocalPath([string]$path) {
         $path -match '[\x00-\x1F*?]' -or $path -match '(?:^|\\)\.\.?(?:\\|$)')) {
         throw 'Dedicated backup protected inputs must use canonical local drive paths.'
     }
+}
+if ($CheckRuntimeIdentity) {
+    if (-not $CheckOnly -or -not $dedicated) {
+        throw 'Runtime identity probe requires dedicated SID and CheckOnly.'
+    }
+    if ($BackupAccountSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$' -or
+        [long]($BackupAccountSid.Split('-')[-1]) -lt 1000) {
+        throw 'Runtime identity probe requires a non-built-in local user SID.'
+    }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        if ($identity.User.Value -cne $BackupAccountSid) {
+            throw 'Runtime identity differs from the approved backup SID.'
+        }
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        $groups = @($identity.Groups | ForEach-Object { $_.Value })
+        if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) -or
+            'S-1-5-32-544' -in $groups -or 'S-1-5-114' -in $groups) {
+            throw 'Runtime identity must not be an administrator.'
+        }
+        if ('S-1-5-3' -notin $groups -or 'S-1-5-4' -in $groups -or
+            'S-1-5-14' -in $groups -or 'S-1-5-2' -in $groups -or 'S-1-5-6' -in $groups) {
+            throw 'Runtime identity requires a non-interactive batch logon.'
+        }
+        # Fail closed for unexpected groups. Logon-session SIDs vary by session.
+        $allowed = @('S-1-1-0','S-1-2-0','S-1-5-3','S-1-5-11','S-1-5-15',
+            'S-1-5-32-545','S-1-5-113','S-1-5-64-10','S-1-5-64-14','S-1-5-64-21')
+        foreach ($sid in $groups) {
+            if ($sid -notin $allowed -and $sid -cnotmatch '^S-1-5-5-[0-9]+-[0-9]+$') {
+                throw 'Runtime identity has an unexpected Windows group.'
+            }
+        }
+        Write-Output 'PASS: dedicated runtime identity probe; no configuration, database, share or scheduler accessed.'
+    } finally { $identity.Dispose() }
+    return
 }
 if ($dedicated -and -not $CheckOnly) { throw 'Dedicated backup execution is not enabled in this candidate.' }
 Assert-DedicatedLocalPath $ConfigFile

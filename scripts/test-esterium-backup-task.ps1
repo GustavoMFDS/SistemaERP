@@ -140,6 +140,25 @@ try {
     try { & $runner -ConfigFile $configPath -BackupAccountSid $fakeSid -CheckOnly | Out-Null }
     catch { $denied=$true }
     if (-not $denied) { throw 'Dedicated preflight accepted a nonexistent local account.' }
+    # Runtime identity probe is observation-only and must fail before opening
+    # even an absent config file. A hosted runner is not a dedicated batch user.
+    $absentConfig=Join-Path $root 'never-created-runtime-probe.json'
+    $probeCases=@(
+        @{Args=@{BackupAccountSid=$fakeSid;CheckRuntimeIdentity=$true};Pattern='requires dedicated SID and CheckOnly'},
+        @{Args=@{CheckOnly=$true;CheckRuntimeIdentity=$true};Pattern='requires dedicated SID and CheckOnly'},
+        @{Args=@{BackupAccountSid='S-1-5-32-544';CheckOnly=$true;CheckRuntimeIdentity=$true};Pattern='non-built-in local user SID'},
+        @{Args=@{BackupAccountSid='S-1-5-21-123456789-123456789-123456789-500';CheckOnly=$true;CheckRuntimeIdentity=$true};Pattern='non-built-in local user SID'},
+        @{Args=@{BackupAccountSid=$fakeSid;CheckOnly=$true;CheckRuntimeIdentity=$true};Pattern='differs from the approved backup SID'}
+    )
+    foreach ($case in $probeCases) {
+        $probeArgs=$case.Args
+        $denied=$false
+        try { & $runner -ConfigFile $absentConfig @probeArgs | Out-Null }
+        catch { $denied=$_.Exception.Message -match $case.Pattern }
+        if (-not $denied -or (Test-Path -LiteralPath $absentConfig)) {
+            throw 'Runtime identity probe failed closed-boundary test.'
+        }
+    }
     $explicitLegacy=@(& $runner -ConfigFile $configPath -BackupAccountSid 'S-1-5-20' -CheckOnly) -join ' '
     if ($explicitLegacy -notmatch 'PASS: protected backup task configuration validated') {
         throw 'Explicit legacy account no longer accepts protected configuration.'
