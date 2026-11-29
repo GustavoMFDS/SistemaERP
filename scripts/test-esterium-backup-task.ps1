@@ -178,15 +178,19 @@ try {
             throw 'Native token reader omitted a managed group.'
         }
     } finally { $currentIdentity.Dispose() }
+    $fixtureApprovedSid='S-1-5-21-123456789-123456789-123456789-12345'
     $baselineGroups=@(
         [pscustomobject]@{Sid='S-1-16-8192';Attributes=96},
         [pscustomobject]@{Sid='S-1-5-3';Attributes=7},
         [pscustomobject]@{Sid='S-1-5-32-545';Attributes=7},
+        [pscustomobject]@{Sid='S-1-5-113';Attributes=7},
+        [pscustomobject]@{Sid='S-1-2-1';Attributes=7},
+        [pscustomobject]@{Sid='S-1-5-21-123456789-123456789-123456789-513';Attributes=7},
         [pscustomobject]@{Sid='S-1-5-5-1-2';Attributes=3221225479L}
     )
     $baselinePrivs=@([pscustomobject]@{Name='SeChangeNotifyPrivilege';Attributes=3})
     $validDetails=[pscustomobject]@{Groups=$baselineGroups;Privileges=$baselinePrivs}
-    Assert-BackupTokenDetails $validDetails
+    Assert-BackupTokenDetails $validDetails $fixtureApprovedSid
     $tokenCases=@(
         @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-32-544';Attributes=16});Privileges=$baselinePrivs;Pattern='administrative group'},
         @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-114';Attributes=16});Privileges=$baselinePrivs;Pattern='administrative group'},
@@ -196,15 +200,21 @@ try {
         @{Groups=$baselineGroups+@($baselineGroups[1]);Privileges=$baselinePrivs;Pattern='enabled Batch|duplicate group'},
         @{Groups=@($baselineGroups | Where-Object Sid -ne 'S-1-16-8192')+@([pscustomobject]@{Sid='S-1-16-12288';Attributes=96});Privileges=$baselinePrivs;Pattern='medium integrity'},
         @{Groups=$baselineGroups;Privileges=$baselinePrivs+@([pscustomobject]@{Name='SeBackupPrivilege';Attributes=0});Pattern='unapproved assigned privilege'},
-        @{Groups=$baselineGroups;Privileges=$baselinePrivs+@([pscustomobject]@{Name='SeDebugPrivilege';Attributes=2});Pattern='unapproved assigned privilege'}
+        @{Groups=$baselineGroups;Privileges=$baselinePrivs+@([pscustomobject]@{Name='SeDebugPrivilege';Attributes=2});Pattern='unapproved assigned privilege'},
+        @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-21-1-2-3-513';Attributes=7});Privileges=$baselinePrivs;Pattern='unexpected group'},
+        @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-21-123456789-123456789-123456789-512';Attributes=7});Privileges=$baselinePrivs;Pattern='unexpected group'},
+        @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-4';Attributes=7});Privileges=$baselinePrivs;Pattern='unexpected group'},
+        @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-14';Attributes=7});Privileges=$baselinePrivs;Pattern='unexpected group'},
+        @{Groups=@($baselineGroups | Where-Object Sid -ne 'S-1-5-113');Privileges=$baselinePrivs;Pattern='enabled Local Account'},
+        @{Groups=$baselineGroups;Privileges=$baselinePrivs+@([pscustomobject]@{Name='SeShutdownPrivilege';Attributes=0});Pattern='unapproved assigned privilege'}
     )
     foreach ($case in $tokenCases) {
         $denied=$false
-        try { Assert-BackupTokenDetails ([pscustomobject]@{Groups=$case.Groups;Privileges=$case.Privileges}) }
+        try { Assert-BackupTokenDetails ([pscustomobject]@{Groups=$case.Groups;Privileges=$case.Privileges}) $fixtureApprovedSid }
         catch { $denied=$_.Exception.Message -match $case.Pattern }
         if (-not $denied) { throw 'Native token policy accepted a forbidden attribute fixture.' }
     }
-    Write-Output 'PASS: native token inventory and 10 synthetic token-policy fixtures.'
+    Write-Output 'PASS: native token inventory and 16 synthetic token-policy fixtures.'
     $explicitLegacy=@(& $runner -ConfigFile $configPath -BackupAccountSid 'S-1-5-20' -CheckOnly) -join ' '
     if ($explicitLegacy -notmatch 'PASS: protected backup task configuration validated') {
         throw 'Explicit legacy account no longer accepts protected configuration.'

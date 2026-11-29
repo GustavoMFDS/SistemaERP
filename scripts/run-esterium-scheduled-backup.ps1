@@ -117,7 +117,14 @@ namespace Esterium {
     }
     return [Esterium.BackupTokenReader]::Read($identity.Token)
 }
-function Assert-BackupTokenDetails($details) {
+function Assert-BackupTokenDetails($details,[string]$approvedSid) {
+    if ($approvedSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$') {
+        throw 'Runtime token requires explicit approved account SID.'
+    }
+    # RID 513 is accepted only under the approved account SID authority.
+    # No arbitrary domain, machine or RID suffix match is sufficient.
+    $accountDomain = ([Security.Principal.SecurityIdentifier]::new($approvedSid)).AccountDomainSid.Value
+    $primaryGroup = $accountDomain+'-513'
     $groups = @($details.Groups | ForEach-Object { $_.Sid })
     if ('S-1-5-32-544' -in $groups -or 'S-1-5-114' -in $groups) {
         throw 'Runtime token contains an administrative group, including deny-only membership.'
@@ -126,6 +133,10 @@ function Assert-BackupTokenDetails($details) {
         $_.Sid -eq 'S-1-5-3' -and ($_.Attributes -band 4) -ne 0 -and ($_.Attributes -band 16) -eq 0
     })
     if ($batch.Count -ne 1) { throw 'Runtime token requires enabled Batch membership.' }
+    $local = @($details.Groups | Where-Object {
+        $_.Sid -eq 'S-1-5-113' -and ($_.Attributes -band 4) -ne 0 -and ($_.Attributes -band 16) -eq 0
+    })
+    if ($local.Count -ne 1) { throw 'Runtime token requires enabled Local Account membership.' }
     if (@($groups | Select-Object -Unique).Count -ne $groups.Count) {
         throw 'Runtime token contains duplicate group entries.'
     }
@@ -135,8 +146,11 @@ function Assert-BackupTokenDetails($details) {
     if ($integrity.Count -ne 1 -or $integrity[0].Sid -ne 'S-1-16-8192') {
         throw 'Runtime token requires medium integrity.'
     }
-    $allowedGroups = @('S-1-16-8192','S-1-1-0','S-1-2-0','S-1-5-3','S-1-5-11','S-1-5-15',
-        'S-1-5-32-545','S-1-5-113','S-1-5-64-10','S-1-5-64-14','S-1-5-64-21')
+    # Actual hosted Password/Batch token contains Console Logon (S-1-2-1).
+    # This is not the Interactive SID; Batch must still be enabled and
+    # interactive, remote-interactive, network and service SIDs are forbidden.
+    $allowedGroups = @('S-1-16-8192','S-1-1-0','S-1-2-0','S-1-2-1','S-1-5-3','S-1-5-11','S-1-5-15',
+        'S-1-5-32-545','S-1-5-113','S-1-5-64-10',$primaryGroup)
     foreach ($group in $details.Groups) {
         if ($group.Sid -notin $allowedGroups -and $group.Sid -cnotmatch '^S-1-5-5-[0-9]+-[0-9]+$') {
             throw 'Runtime token contains an unexpected group, including deny-only membership.'
@@ -144,7 +158,7 @@ function Assert-BackupTokenDetails($details) {
     }
     # A disabled privilege can be enabled by the token holder. Reject any
     # unexpected assigned privilege regardless of its enabled state.
-    $allowedPrivileges = @('SeChangeNotifyPrivilege','SeIncreaseWorkingSetPrivilege','SeTimeZonePrivilege','SeShutdownPrivilege','SeUndockPrivilege')
+    $allowedPrivileges = @('SeChangeNotifyPrivilege','SeIncreaseWorkingSetPrivilege')
     foreach ($priv in $details.Privileges) {
         if ($priv.Name -notin $allowedPrivileges) {
             throw 'Runtime token contains an unapproved assigned privilege.'
@@ -174,16 +188,8 @@ if ($CheckRuntimeIdentity) {
             'S-1-5-14' -in $groups -or 'S-1-5-2' -in $groups -or 'S-1-5-6' -in $groups) {
             throw 'Runtime identity requires a non-interactive batch logon.'
         }
-        # Fail closed for unexpected groups. Logon-session SIDs vary by session.
-        $allowed = @('S-1-1-0','S-1-2-0','S-1-5-3','S-1-5-11','S-1-5-15',
-            'S-1-5-32-545','S-1-5-113','S-1-5-64-10','S-1-5-64-14','S-1-5-64-21')
-        foreach ($sid in $groups) {
-            if ($sid -notin $allowed -and $sid -cnotmatch '^S-1-5-5-[0-9]+-[0-9]+$') {
-                throw 'Runtime identity has an unexpected Windows group.'
-            }
-        }
         $nativeDetails = Get-BackupTokenDetails $identity
-        Assert-BackupTokenDetails $nativeDetails
+        Assert-BackupTokenDetails $nativeDetails $BackupAccountSid
         Write-Output 'PASS: dedicated runtime identity probe; no configuration, database, share or scheduler accessed.'
     } finally { $identity.Dispose() }
     return
