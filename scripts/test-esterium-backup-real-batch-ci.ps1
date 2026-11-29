@@ -23,6 +23,7 @@ $outDir=Join-Path $root 'result'
 $result=Join-Path $outDir 'result.txt'
 $absent=Join-Path $root 'never-created.json'
 $createdUser=$false
+$grantedBatchRight=$false
 $createdRoot=$false
 $createdTask=$false
 $secret=$null
@@ -45,6 +46,57 @@ function Write-TaskDiagnostics {
             Write-Output ('Scheduler event '+$event.Id+'; codes='+($codes -join ','))
         }
     } catch { Write-Output 'Scheduler diagnostic unavailable.' }
+}
+function Initialize-FixtureLsa {
+    Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+public static class EsteriumFixtureBatchLsa {
+    [StructLayout(LayoutKind.Sequential)] private struct OA { public uint Length; public IntPtr RootDirectory,ObjectName; public uint Attributes; public IntPtr SecurityDescriptor,SecurityQualityOfService; }
+    [StructLayout(LayoutKind.Sequential)] private struct US { public ushort Length,MaximumLength; public IntPtr Buffer; }
+    [DllImport("advapi32.dll")] private static extern uint LsaOpenPolicy(IntPtr systemName,ref OA attrs,uint access,out IntPtr policy);
+    [DllImport("advapi32.dll")] private static extern uint LsaAddAccountRights(IntPtr policy,IntPtr sid,[In] US[] rights,uint count);
+    [DllImport("advapi32.dll")] private static extern uint LsaRemoveAccountRights(IntPtr policy,IntPtr sid,[MarshalAs(UnmanagedType.U1)] bool allRights,[In] US[] rights,uint count);
+    [DllImport("advapi32.dll")] private static extern uint LsaEnumerateAccountRights(IntPtr policy,IntPtr sid,out IntPtr rights,out uint count);
+    [DllImport("advapi32.dll")] private static extern uint LsaFreeMemory(IntPtr buffer);
+    [DllImport("advapi32.dll")] private static extern uint LsaClose(IntPtr policy);
+    [DllImport("advapi32.dll")] private static extern uint LsaNtStatusToWinError(uint status);
+    private static void Check(uint status) { if(status!=0) throw new Win32Exception((int)LsaNtStatusToWinError(status)); }
+    private static IntPtr SidPtr(string value) {
+        var sid=new SecurityIdentifier(value); var bytes=new byte[sid.BinaryLength];
+        sid.GetBinaryForm(bytes,0); var ptr=Marshal.AllocHGlobal(bytes.Length);
+        Marshal.Copy(bytes,0,ptr,bytes.Length); return ptr;
+    }
+    public static bool HasRight(string value,string right) {
+        IntPtr policy=IntPtr.Zero,sid=IntPtr.Zero,rights=IntPtr.Zero;
+        try {
+            sid=SidPtr(value); var attrs=new OA(); attrs.Length=(uint)Marshal.SizeOf(typeof(OA));
+            Check(LsaOpenPolicy(IntPtr.Zero,ref attrs,0x800,out policy));
+            uint count; uint status=LsaEnumerateAccountRights(policy,sid,out rights,out count);
+            if(status==0xC0000034) return false;
+            Check(status); int stride=Marshal.SizeOf(typeof(US));
+            for(uint i=0;i<count;i++) {
+                var item=(US)Marshal.PtrToStructure(IntPtr.Add(rights,checked((int)i*stride)),typeof(US));
+                if(String.Equals(Marshal.PtrToStringUni(item.Buffer,item.Length/2),right,StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        } finally { if(rights!=IntPtr.Zero)LsaFreeMemory(rights); if(policy!=IntPtr.Zero)LsaClose(policy); if(sid!=IntPtr.Zero)Marshal.FreeHGlobal(sid); }
+    }
+    public static void SetBatchRight(string value,bool grant) {
+        IntPtr policy=IntPtr.Zero,sid=IntPtr.Zero,text=IntPtr.Zero;
+        try {
+            sid=SidPtr(value); var attrs=new OA(); attrs.Length=(uint)Marshal.SizeOf(typeof(OA));
+            Check(LsaOpenPolicy(IntPtr.Zero,ref attrs,grant?0x810u:0x800u,out policy));
+            string right="SeBatchLogonRight"; text=Marshal.StringToHGlobalUni(right);
+            var entry=new US {Length=(ushort)(right.Length*2),MaximumLength=(ushort)((right.Length+1)*2),Buffer=text};
+            if(grant) Check(LsaAddAccountRights(policy,sid,new US[]{entry},1));
+            else Check(LsaRemoveAccountRights(policy,sid,false,new US[]{entry},1));
+        } finally { if(text!=IntPtr.Zero)Marshal.FreeHGlobal(text); if(policy!=IntPtr.Zero)LsaClose(policy); if(sid!=IntPtr.Zero)Marshal.FreeHGlobal(sid); }
+    }
+}
+"@
 }
 function Set-FixtureAcl([string]$path,[string]$grant) {
     & icacls.exe $path '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' $grant | Out-Null
@@ -79,6 +131,19 @@ try {
             throw 'Fixture account has unexpected local group membership.'
         }
     }
+    Initialize-FixtureLsa
+    if ([EsteriumFixtureBatchLsa]::HasRight($sid,'SeDenyBatchLogonRight')) {
+        throw 'Fixture account has explicit batch deny; refusing to override.'
+    }
+    if ([EsteriumFixtureBatchLsa]::HasRight($sid,'SeBatchLogonRight')) {
+        throw 'New fixture account unexpectedly has an explicit batch right.'
+    }
+    $grantedBatchRight=$true
+    [EsteriumFixtureBatchLsa]::SetBatchRight($sid,$true)
+    if (-not [EsteriumFixtureBatchLsa]::HasRight($sid,'SeBatchLogonRight')) {
+        throw 'Fixture batch logon right could not be verified.'
+    }
+    Write-Output 'PASS: explicit Batch logon right granted only to disposable account SID.'
     New-Item -ItemType Directory -Path $root | Out-Null
     $createdRoot=$true
     Set-FixtureAcl $root ('*'+$sid+':(OI)(CI)RX')
@@ -193,6 +258,17 @@ public static class EsteriumBatchLogonDiagnostic {
             }
             if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) { throw 'Fixture task remains.' }
         } catch { $failure='Fixture task cleanup failed; disposable runner must be discarded.' }
+    }
+    if ($grantedBatchRight) {
+        try {
+            if ([EsteriumFixtureBatchLsa]::HasRight($sid,'SeBatchLogonRight')) {
+                [EsteriumFixtureBatchLsa]::SetBatchRight($sid,$false)
+            }
+            if ([EsteriumFixtureBatchLsa]::HasRight($sid,'SeBatchLogonRight')) {
+                throw 'Fixture Batch logon right remains.'
+            }
+            Write-Output 'PASS: fixture Batch logon right revoked.'
+        } catch { $failure='Fixture Batch logon right cleanup failed; discard runner.' }
     }
     if ($createdUser) {
         try {
