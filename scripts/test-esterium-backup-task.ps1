@@ -159,6 +159,52 @@ try {
             throw 'Runtime identity probe failed closed-boundary test.'
         }
     }
+    # Exercise the actual policy functions extracted from the runner; no
+    # fabricated CI marker or task registration is needed for these fixtures.
+    $tokenAst=[System.Management.Automation.Language.Parser]::ParseFile($runner,[ref]$null,[ref]$null)
+    foreach ($functionName in @('Get-BackupTokenDetails','Assert-BackupTokenDetails')) {
+        $definition=$tokenAst.Find({
+            param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
+        },$true)
+        if (-not $definition) { throw 'Native token policy helper missing.' }
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+    $currentIdentity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $native=Get-BackupTokenDetails $currentIdentity
+        if (@($native.Groups).Count -eq 0 -or
+            @($currentIdentity.Groups | Where-Object { $_.Value -notin $native.Groups.Sid }).Count -ne 0) {
+            throw 'Native token reader omitted a managed group.'
+        }
+    } finally { $currentIdentity.Dispose() }
+    $baselineGroups=@(
+        [pscustomobject]@{Sid='S-1-16-8192';Attributes=96},
+        [pscustomobject]@{Sid='S-1-5-3';Attributes=7},
+        [pscustomobject]@{Sid='S-1-5-32-545';Attributes=7},
+        [pscustomobject]@{Sid='S-1-5-5-1-2';Attributes=3221225479L}
+    )
+    $baselinePrivs=@([pscustomobject]@{Name='SeChangeNotifyPrivilege';Attributes=3})
+    $validDetails=[pscustomobject]@{Groups=$baselineGroups;Privileges=$baselinePrivs}
+    Assert-BackupTokenDetails $validDetails
+    $tokenCases=@(
+        @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-32-544';Attributes=16});Privileges=$baselinePrivs;Pattern='administrative group'},
+        @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-114';Attributes=16});Privileges=$baselinePrivs;Pattern='administrative group'},
+        @{Groups=$baselineGroups+@([pscustomobject]@{Sid='S-1-5-32-551';Attributes=16});Privileges=$baselinePrivs;Pattern='unexpected group'},
+        @{Groups=@($baselineGroups | Where-Object Sid -ne 'S-1-5-3');Privileges=$baselinePrivs;Pattern='enabled Batch'},
+        @{Groups=@($baselineGroups | Where-Object Sid -ne 'S-1-5-3')+@([pscustomobject]@{Sid='S-1-5-3';Attributes=16});Privileges=$baselinePrivs;Pattern='enabled Batch'},
+        @{Groups=$baselineGroups+@($baselineGroups[1]);Privileges=$baselinePrivs;Pattern='enabled Batch|duplicate group'},
+        @{Groups=@($baselineGroups | Where-Object Sid -ne 'S-1-16-8192')+@([pscustomobject]@{Sid='S-1-16-12288';Attributes=96});Privileges=$baselinePrivs;Pattern='medium integrity'},
+        @{Groups=$baselineGroups;Privileges=$baselinePrivs+@([pscustomobject]@{Name='SeBackupPrivilege';Attributes=0});Pattern='unapproved assigned privilege'},
+        @{Groups=$baselineGroups;Privileges=$baselinePrivs+@([pscustomobject]@{Name='SeDebugPrivilege';Attributes=2});Pattern='unapproved assigned privilege'}
+    )
+    foreach ($case in $tokenCases) {
+        $denied=$false
+        try { Assert-BackupTokenDetails ([pscustomobject]@{Groups=$case.Groups;Privileges=$case.Privileges}) }
+        catch { $denied=$_.Exception.Message -match $case.Pattern }
+        if (-not $denied) { throw 'Native token policy accepted a forbidden attribute fixture.' }
+    }
+    Write-Output 'PASS: native token inventory and 10 synthetic token-policy fixtures.'
     $explicitLegacy=@(& $runner -ConfigFile $configPath -BackupAccountSid 'S-1-5-20' -CheckOnly) -join ' '
     if ($explicitLegacy -notmatch 'PASS: protected backup task configuration validated') {
         throw 'Explicit legacy account no longer accepts protected configuration.'

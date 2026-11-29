@@ -21,6 +21,136 @@ function Assert-DedicatedLocalPath([string]$path) {
         throw 'Dedicated backup protected inputs must use canonical local drive paths.'
     }
 }
+function Get-BackupTokenDetails([Security.Principal.WindowsIdentity]$identity) {
+    # Inspect all groups (including deny-only) and all assigned privileges
+    # through the Windows token API, not localized whoami output.
+    if (-not ('Esterium.BackupTokenReader' -as [type])) {
+        Add-Type -Language CSharp -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+namespace Esterium {
+    public sealed class BackupTokenGroup {
+        public string Sid;
+        public uint Attributes;
+    }
+    public sealed class BackupTokenPrivilege {
+        public string Name;
+        public uint Attributes;
+    }
+    public sealed class BackupTokenDetails {
+        public BackupTokenGroup[] Groups;
+        public BackupTokenPrivilege[] Privileges;
+    }
+    public static class BackupTokenReader {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SidAndAttributes { public IntPtr Sid; public uint Attributes; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GroupsHeader { public uint Count; public SidAndAttributes First; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Luid { public uint LowPart; public int HighPart; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LuidAndAttributes { public Luid Luid; public uint Attributes; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PrivilegesHeader { public uint Count; public LuidAndAttributes First; }
+        [DllImport("advapi32.dll", SetLastError=true)]
+        private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr buffer, int size, out int needed);
+        [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        private static extern bool LookupPrivilegeName(string system, ref Luid luid, StringBuilder name, ref int length);
+        private static IntPtr ReadBuffer(IntPtr token, int kind, out int size) {
+            size=0;
+            GetTokenInformation(token,kind,IntPtr.Zero,0,out size);
+            if (size<=0 || size>1048576 || Marshal.GetLastWin32Error()!=122)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            IntPtr buffer=Marshal.AllocHGlobal(size);
+            try {
+                int actual;
+                if (!GetTokenInformation(token,kind,buffer,size,out actual))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (actual<4 || actual>size) throw new InvalidOperationException("Invalid token information size.");
+                size=actual;
+                return buffer;
+            } catch { Marshal.FreeHGlobal(buffer); throw; }
+        }
+        private static int Count(IntPtr buffer,int size,int offset,int stride) {
+            int count=Marshal.ReadInt32(buffer);
+            if(count<0 || offset>size || count>(size-offset)/stride)
+                throw new InvalidOperationException("Invalid token information count.");
+            return count;
+        }
+        public static BackupTokenDetails Read(IntPtr token) {
+            var groups=new List<BackupTokenGroup>();
+            var privileges=new List<BackupTokenPrivilege>();
+            int size;
+            IntPtr buffer=ReadBuffer(token,2,out size);
+            try {
+                int offset=Marshal.OffsetOf(typeof(GroupsHeader),"First").ToInt32();
+                int stride=Marshal.SizeOf(typeof(SidAndAttributes));
+                int count=Count(buffer,size,offset,stride);
+                for(int i=0;i<count;i++) {
+                    var item=(SidAndAttributes)Marshal.PtrToStructure(IntPtr.Add(buffer,offset+i*stride),typeof(SidAndAttributes));
+                    groups.Add(new BackupTokenGroup {Sid=new SecurityIdentifier(item.Sid).Value, Attributes=item.Attributes});
+                }
+            } finally { Marshal.FreeHGlobal(buffer); }
+            buffer=ReadBuffer(token,3,out size);
+            try {
+                int offset=Marshal.OffsetOf(typeof(PrivilegesHeader),"First").ToInt32();
+                int stride=Marshal.SizeOf(typeof(LuidAndAttributes));
+                int count=Count(buffer,size,offset,stride);
+                for(int i=0;i<count;i++) {
+                    var item=(LuidAndAttributes)Marshal.PtrToStructure(IntPtr.Add(buffer,offset+i*stride),typeof(LuidAndAttributes));
+                    int length=256;
+                    var name=new StringBuilder(length);
+                    if(!LookupPrivilegeName(null,ref item.Luid,name,ref length))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                    privileges.Add(new BackupTokenPrivilege {Name=name.ToString(), Attributes=item.Attributes});
+                }
+            } finally { Marshal.FreeHGlobal(buffer); }
+            return new BackupTokenDetails {Groups=groups.ToArray(),Privileges=privileges.ToArray()};
+        }
+    }
+}
+"@
+    }
+    return [Esterium.BackupTokenReader]::Read($identity.Token)
+}
+function Assert-BackupTokenDetails($details) {
+    $groups = @($details.Groups | ForEach-Object { $_.Sid })
+    if ('S-1-5-32-544' -in $groups -or 'S-1-5-114' -in $groups) {
+        throw 'Runtime token contains an administrative group, including deny-only membership.'
+    }
+    $batch = @($details.Groups | Where-Object {
+        $_.Sid -eq 'S-1-5-3' -and ($_.Attributes -band 4) -ne 0 -and ($_.Attributes -band 16) -eq 0
+    })
+    if ($batch.Count -ne 1) { throw 'Runtime token requires enabled Batch membership.' }
+    if (@($groups | Select-Object -Unique).Count -ne $groups.Count) {
+        throw 'Runtime token contains duplicate group entries.'
+    }
+    $integrity = @($details.Groups | Where-Object {
+        $_.Sid -match '^S-1-16-' -and ($_.Attributes -band 32) -ne 0
+    })
+    if ($integrity.Count -ne 1 -or $integrity[0].Sid -ne 'S-1-16-8192') {
+        throw 'Runtime token requires medium integrity.'
+    }
+    $allowedGroups = @('S-1-16-8192','S-1-1-0','S-1-2-0','S-1-5-3','S-1-5-11','S-1-5-15',
+        'S-1-5-32-545','S-1-5-113','S-1-5-64-10','S-1-5-64-14','S-1-5-64-21')
+    foreach ($group in $details.Groups) {
+        if ($group.Sid -notin $allowedGroups -and $group.Sid -cnotmatch '^S-1-5-5-[0-9]+-[0-9]+$') {
+            throw 'Runtime token contains an unexpected group, including deny-only membership.'
+        }
+    }
+    # A disabled privilege can be enabled by the token holder. Reject any
+    # unexpected assigned privilege regardless of its enabled state.
+    $allowedPrivileges = @('SeChangeNotifyPrivilege','SeIncreaseWorkingSetPrivilege','SeTimeZonePrivilege','SeShutdownPrivilege','SeUndockPrivilege')
+    foreach ($priv in $details.Privileges) {
+        if ($priv.Name -notin $allowedPrivileges) {
+            throw 'Runtime token contains an unapproved assigned privilege.'
+        }
+    }
+}
 if ($CheckRuntimeIdentity) {
     if (-not $CheckOnly -or -not $dedicated) {
         throw 'Runtime identity probe requires dedicated SID and CheckOnly.'
@@ -52,6 +182,8 @@ if ($CheckRuntimeIdentity) {
                 throw 'Runtime identity has an unexpected Windows group.'
             }
         }
+        $nativeDetails = Get-BackupTokenDetails $identity
+        Assert-BackupTokenDetails $nativeDetails
         Write-Output 'PASS: dedicated runtime identity probe; no configuration, database, share or scheduler accessed.'
     } finally { $identity.Dispose() }
     return
