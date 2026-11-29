@@ -11,11 +11,28 @@ param(
     [switch]$Apply,
     [string]$ApprovedManifestSHA256 = '',
     [string]$TrustedPublisherThumbprint = '',
-    [switch]$UnsignedDisposableCIFixture
+    [switch]$UnsignedDisposableCIFixture,
+    [string]$BackupAccountSid = 'S-1-5-20'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Scheduled backup registration requires Windows.' }
+$dedicated = $BackupAccountSid -cne 'S-1-5-20'
+if ($dedicated) {
+    if ($BackupAccountSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$' -or
+        [long]($BackupAccountSid.Split('-')[-1]) -lt 1000) {
+        throw 'Dedicated registration requires an explicit non-built-in local user SID.'
+    }
+    if ($Apply -or $UnsignedDisposableCIFixture) {
+        throw 'Dedicated backup registration is plan-only until the protected configuration and SMB acceptance gates pass.'
+    }
+    foreach ($path in @($ConfigFile,$InstallDir)) {
+        if ($path -notmatch '^[A-Za-z]:\\' -or $path.Substring(2).Contains(':') -or
+            $path -match '[\x00-\x1F*?"]' -or $path -match '(?:^|\\)\.\.?(?:\\|$)') {
+            throw 'Dedicated registration requires canonical local paths.'
+        }
+    }
+}
 if ($DailyAt -notmatch '^([01][0-9]|2[0-3]):[0-5][0-9]$') {
     throw 'DailyAt must use a 24-hour HH:mm value.'
 }
@@ -59,7 +76,7 @@ if ($Apply -and -not $UnsignedDisposableCIFixture) {
         -ExpectedPublisherThumbprint $TrustedPublisherThumbprint | Out-Null
 }
 $runnerForCheck = Join-Path $PSScriptRoot 'run-esterium-scheduled-backup.ps1'
-& $runnerForCheck -ConfigFile $configPath -CheckOnly | Out-Null
+& $runnerForCheck -ConfigFile $configPath -BackupAccountSid $BackupAccountSid -CheckOnly | Out-Null
 $programFilesRoot = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\', '/')
 if (-not $installPath.StartsWith($programFilesRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'InstallDir must be a dedicated subdirectory of Program Files.'
@@ -72,8 +89,20 @@ $task = @(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)
 if ($task.Count -gt 0) { throw 'Esterium backup task already exists; refusing to replace it.' }
 if (-not $Apply) {
     Write-Output 'PLAN: a daily disabled backup task can be registered after setup approval.'
-    Write-Output 'PLAN: task principal NetworkService; external SMB share must authorize the PC machine account.'
-    Write-Output 'PLAN: only protected config file path is passed; no passwords or database URLs in scheduler.'
+    if ($dedicated) {
+        # Identity and protected input validation has already passed above.
+        # This is descriptive only; no task object or credential is created.
+        Write-Output 'PLAN: dedicated local SID; Password logon; Limited run level; initially disabled.'
+        Write-Output 'PLAN: Windows Task Scheduler will manage the credential; no S4U, stored plaintext, or password in task action.'
+        Write-Output 'PLAN: actual registration and dedicated backup execution are not enabled in this candidate.'
+    } else {
+        Write-Output 'PLAN: task principal NetworkService; external SMB share must authorize the PC machine account.'
+    }
+    if ($dedicated) {
+        Write-Output 'PLAN: only protected config path and approved SID are passed; no passwords or database URLs in scheduler.'
+    } else {
+        Write-Output 'PLAN: only protected config file path is passed; no passwords or database URLs in scheduler.'
+    }
     Write-Output 'PLAN: no task, data folder, network connection, database update or backup was created.'
     return
 }

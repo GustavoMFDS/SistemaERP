@@ -228,6 +228,27 @@ try {
         @(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue).Count -ne 0) {
         throw 'Backup plan mode unexpectedly installed or enabled a scheduled task.'
     }
+    $explicitRegistrationPlan=@(& $registration -ConfigFile $configPath -DailyAt '02:00' -BackupAccountSid 'S-1-5-20') -join ' '
+    if ($explicitRegistrationPlan -cne $plan) { throw 'Explicit legacy task registration plan changed.' }
+    $registrationCases=@(
+        @{Args=@{BackupAccountSid='S-1-5-18'};Pattern='explicit non-built-in local user SID'},
+        @{Args=@{BackupAccountSid='S-1-5-32-544'};Pattern='explicit non-built-in local user SID'},
+        @{Args=@{BackupAccountSid='S-1-5-21-123456789-123456789-123456789-500'};Pattern='explicit non-built-in local user SID'},
+        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true};Pattern='registration is plan-only'},
+        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true;ApprovedManifestSHA256=('A'*64);TrustedPublisherThumbprint=('B'*40)};Pattern='registration is plan-only'},
+        @{Args=@{BackupAccountSid=$fakeSid;UnsignedDisposableCIFixture=$true};Pattern='registration is plan-only'},
+        @{Args=@{BackupAccountSid=$fakeSid;InstallDir='\\not-contacted\share'};Pattern='canonical local paths'}
+    )
+    foreach ($case in $registrationCases) {
+        $candidateArgs=$case.Args
+        $denied=$false
+        try { & $registration -ConfigFile $absentConfig @candidateArgs | Out-Null }
+        catch { $denied=$_.Exception.Message -match $case.Pattern }
+        if (-not $denied -or (Test-Path -LiteralPath $absentConfig)) {
+            throw 'Dedicated registration did not fail before configuration I/O.'
+        }
+    }
+    Write-Output 'PASS: dedicated registration plan-only boundary and legacy plan parity.'
     # Neither a missing approval nor a forged digest/thumbprint may
     # register a scheduled privileged entry point, even if left disabled.
     $missingApprovalRejected = $false
