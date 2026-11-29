@@ -1,0 +1,17 @@
+name: G3 isolated archive diagnostic
+on:
+  push:
+    branches: [agent/g3-archive-diagnostic-only-20261129]
+permissions:
+  contents: read
+jobs:
+  archive-diagnostic:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run disposable batch fixture only
+        shell: powershell
+        run: ./scripts/test-esterium-backup-real-batch-ci.ps1
