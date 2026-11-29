@@ -143,3 +143,7 @@ execucao dedicada de backup:
 
 Este e um plano de aceite, nao uma afirmacao de que o registro dedicado
 de producao foi implementado ou aprovado.
+
+## Incremento 21 - fixture diario desativado
+
+Publicado head 5222b7a5 apos fechamento do Setup anterior. Ensaio separado de registro diario descartavel antes da execucao manual Batch: Password/Limited, disabled, uma acao, trigger diario 02:00, IgnoreNew, StartWhenAvailable, limite 3h, readback SID/acao/trigger/settings/LastRunTime; remove sem habilitar ou iniciar. No lab assinado utiliza runner instalado, config publicada e CheckArchiveDirectory assinado. No isolado usa runner sintetico protegido. Credencial aleatoria em memoria, nenhuma senha na acao. Limpeza em finally limitada ao nome unico. AST principal/wrapper, guarda do host e diff check PASS; runtime pendente. Nao altera registrador de producao nem desbloqueia backup ou SMB. Negativos especificos do registrador assinado ainda pendentes.

@@ -27,6 +27,8 @@ try {
 $nonce=[Guid]::NewGuid().ToString('N')
 $name='EsteriumB'+$nonce.Substring(0,10)
 $taskName='Esterium-BatchIdentity-'+$nonce
+$dailyTaskName='Esterium-DailyRegistration-'+$nonce
+$createdDailyTask=$false
 $root=Join-Path $env:ProgramData ('Esterium-BatchIdentity-'+$nonce)
 $runner=Join-Path $root 'runner.ps1'
 $wrapper=Join-Path $root 'probe.ps1'
@@ -534,6 +536,54 @@ public static class EsteriumBatchLogonDiagnostic {
     }
 }
 "@
+    # Independent registration-only fixture. Never enable or start this task.
+    # Exercise the installed signed runner when available; otherwise use the
+    # protected synthetic runner. Dedicated runtime remains hard-blocked.
+    $dailyRunner=$runner
+    $dailyConfig=$fixtureConfig
+    if($SignedInstalledProvisioning){
+        $dailyRunner=$signedRunner
+        $dailyConfig=$publishedConfig
+        $commission=@(& $dailyRunner -ConfigFile $dailyConfig -BackupAccountSid $sid -CheckOnly -CheckArchiveDirectory)-join ' '
+        if($commission -notmatch 'PASS: initial dedicated archive commissioning ACL'){throw 'Installed signed archive commissioning failed.'}
+    }
+    if(Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue){throw 'Daily fixture task already exists.'}
+    $dailyArguments='-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$dailyRunner+'" -ConfigFile "'+$dailyConfig+'" -BackupAccountSid "'+$sid+'"'
+    $dailyAction=New-ScheduledTaskAction -Execute $action.Execute -Argument $dailyArguments
+    $dailyTrigger=New-ScheduledTaskTrigger -Daily -At ([DateTime]::Today.AddHours(2))
+    $dailySettings=New-ScheduledTaskSettingsSet -Disable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 3) -StartWhenAvailable
+    $dailyDefinition=New-ScheduledTask -Action $dailyAction -Trigger $dailyTrigger -Principal $identity -Settings $dailySettings
+    $createdDailyTask=$true
+    try{
+        Register-ScheduledTask -TaskName $dailyTaskName -InputObject $dailyDefinition -User ($env:COMPUTERNAME+'\'+$name) -Password $secret -ErrorAction Stop|Out-Null
+    }catch{throw 'Disabled daily fixture registration failed.'}
+    $daily=Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction Stop
+    $dailySid=$daily.Principal.UserId
+    if($dailySid -notmatch '^S-1-'){
+        $dailySid=([Security.Principal.NTAccount]::new($dailySid)).Translate([Security.Principal.SecurityIdentifier]).Value
+    }
+    $dailyInfo=Get-ScheduledTaskInfo -TaskName $dailyTaskName -ErrorAction Stop
+    if($daily.State -ne 'Disabled' -or $daily.Settings.Enabled -or $dailySid -cne $sid -or
+        $daily.Principal.LogonType -ne 'Password' -or $daily.Principal.RunLevel -ne 'Limited' -or
+        @($daily.Actions).Count -ne 1 -or $daily.Actions[0].Execute -cne $dailyAction.Execute -or
+        $daily.Actions[0].Arguments -cne $dailyArguments -or
+        $dailyArguments.Contains($secret) -or @($daily.Triggers).Count -ne 1 -or
+        $daily.Settings.MultipleInstances -ne 'IgnoreNew' -or -not $daily.Settings.StartWhenAvailable -or
+        [Xml.XmlConvert]::ToTimeSpan($daily.Settings.ExecutionTimeLimit) -ne (New-TimeSpan -Hours 3) -or
+        $dailyInfo.LastRunTime -ge $eventStart){
+        throw 'Disabled daily fixture readback differs from expected definition.'
+    }
+    $trigger=$daily.Triggers[0]
+    $boundary=[DateTimeOffset]::Parse($trigger.StartBoundary,[Globalization.CultureInfo]::InvariantCulture)
+    if($trigger.CimClass.CimClassName -ne 'MSFT_TaskDailyTrigger' -or
+        $trigger.DaysInterval -ne 1 -or -not $trigger.Enabled -or
+        $boundary.Hour -ne 2 -or $boundary.Minute -ne 0 -or $boundary.Second -ne 0){
+        throw 'Daily fixture trigger differs from expected schedule.'
+    }
+    Unregister-ScheduledTask -TaskName $dailyTaskName -Confirm:$false -ErrorAction Stop
+    if(Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue){throw 'Daily fixture task remains.'}
+    $createdDailyTask=$false
+    Write-Output 'PASS: separate daily Password/Limited task registered disabled, verified and removed without execution.'
     $batchCode=[EsteriumBatchLogonDiagnostic]::Probe($name,$env:COMPUTERNAME,$secret)
     $secret=$null
     $secure.Dispose(); $secure=$null
@@ -637,6 +687,16 @@ public static class EsteriumBatchLogonDiagnostic {
 } finally {
     $secret=$null
     if ($null -ne $secure) { $secure.Dispose() }
+    if($createdDailyTask){
+        try{
+            $daily=Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue
+            if($daily){
+                if($daily.State -in @('Running','Queued')){Stop-ScheduledTask -TaskName $dailyTaskName -ErrorAction Stop}
+                Unregister-ScheduledTask -TaskName $dailyTaskName -Confirm:$false -ErrorAction Stop
+            }
+            if(Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue){throw 'Daily fixture task remains.'}
+        }catch{$failure='Daily fixture task cleanup failed; discard runner.'}
+    }
     if ($createdTask) {
         try {
             $existing=Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
