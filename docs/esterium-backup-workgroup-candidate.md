@@ -147,3 +147,16 @@ de producao foi implementado ou aprovado.
 ## Incremento 21 - fixture diario desativado
 
 Publicado head 5222b7a5 apos fechamento do Setup anterior. Ensaio separado de registro diario descartavel antes da execucao manual Batch: Password/Limited, disabled, uma acao, trigger diario 02:00, IgnoreNew, StartWhenAvailable, limite 3h, readback SID/acao/trigger/settings/LastRunTime; remove sem habilitar ou iniciar. No lab assinado utiliza runner instalado, config publicada e CheckArchiveDirectory assinado. No isolado usa runner sintetico protegido. Credencial aleatoria em memoria, nenhuma senha na acao. Limpeza em finally limitada ao nome unico. AST principal/wrapper, guarda do host e diff check PASS; runtime pendente. Nao altera registrador de producao nem desbloqueia backup ou SMB. Negativos especificos do registrador assinado ainda pendentes.
+
+## Incremento 22 - evidencia de registro diario e negativos do PLAN instalado
+
+Isolado 46313736588 job 141505746535 head 92f3f9fb, blob
+3ff0a12ec1cddaadc11f2e69e8960c9dc5c0eafe: PASS registro diario
+desativado, readback, remocao sem executar, operacoes do archive e
+revogacao Batch. CI principal 46313619212 job 141505378934:
+PASS archive corrigido. Ambos com entradas sinteticas, sem banco/SMB.
+Acrescentado ao fixture assinado o PLAN do registrador realmente instalado,
+recusa Apply ainda bloqueado, SID invalido, arquivo inexistente e horario
+invalido; confirmar ausencia de tarefa de producao e hash inalterado.
+AST, guarda do host, diff check PASS. Negativos assinados ainda nao executados.
+Nao habilita Apply nem prova rejeicao de substituicao concorrente.

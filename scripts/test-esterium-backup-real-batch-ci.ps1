@@ -546,6 +546,38 @@ public static class EsteriumBatchLogonDiagnostic {
         $dailyConfig=$publishedConfig
         $commission=@(& $dailyRunner -ConfigFile $dailyConfig -BackupAccountSid $sid -CheckOnly -CheckArchiveDirectory)-join ' '
         if($commission -notmatch 'PASS: initial dedicated archive commissioning ACL'){throw 'Installed signed archive commissioning failed.'}
+        # Check the real installed registration entry point, not just the
+        # Scheduler API fixture. Production Apply is intentionally disabled.
+        $installedRegistration=Join-Path $tools 'register-esterium-backup-task.ps1'
+        $registrationArgs=@{
+            ConfigFile=$dailyConfig;InstallDir=$install;BackupAccountSid=$sid
+            ApprovedManifestSHA256=$ApprovedManifestSHA256
+            TrustedPublisherThumbprint=$TrustedPublisherThumbprint
+        }
+        $plan=@(& $installedRegistration @registrationArgs)-join ' '
+        if($plan -notmatch 'dedicated local SID; Password logon; Limited run level; initially disabled' -or
+            $plan -notmatch 'actual registration and dedicated backup execution are not enabled'){
+            throw 'Installed registration PLAN failed.'
+        }
+        $denied=$false
+        try{& $installedRegistration @registrationArgs -Apply|Out-Null}
+        catch{$denied=$_.Exception.Message -match 'Dedicated backup registration is plan-only'}
+        if(-not $denied){throw 'Installed dedicated Apply did not fail closed.'}
+        foreach($case in @(
+            @{Field='BackupAccountSid';Value='S-1-5-18';Reason='explicit non-built-in local user SID'},
+            @{Field='ConfigFile';Value=(Join-Path $root 'missing-registration.json');Reason='existing absolute file'},
+            @{Field='DailyAt';Value='25:00';Reason='24-hour HH:mm'}
+        )){
+            $bad=$registrationArgs.Clone()
+            $bad[$case.Field]=$case.Value
+            $denied=$false
+            try{& $installedRegistration @bad|Out-Null}
+            catch{$denied=$_.Exception.Message -match $case.Reason}
+            if(-not $denied){throw ('Installed registration PLAN accepted invalid '+$case.Field)}
+        }
+        if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Installed registration probe created a production-named task.'}
+        if((Get-FileHash -LiteralPath $dailyConfig -Algorithm SHA256).Hash -cne $publishedHash){throw 'Installed registration probe changed protected configuration.'}
+        Write-Output 'PASS: installed signed registration PLAN, disabled Apply and invalid SID/path/time refusal; no task or config change.'
     }
     if(Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue){throw 'Daily fixture task already exists.'}
     $dailyArguments='-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$dailyRunner+'" -ConfigFile "'+$dailyConfig+'" -BackupAccountSid "'+$sid+'"'
