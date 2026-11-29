@@ -156,6 +156,28 @@ try {
 param([string]$Sid,[string]$Runner,[string]$Result,[string]$Absent)
 $ErrorActionPreference='Stop'
 try {
+    # Capture the actual scheduled-process token, not the administrator's
+    # token and not a synthetic substitute. Export only bounded SID classes,
+    # numeric flags and canonical privilege names.
+    $ast=[System.Management.Automation.Language.Parser]::ParseFile($Runner,[ref]$null,[ref]$null)
+    $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-BackupTokenDetails'},$true)
+    if (-not $fn) { throw 'Missing native token inventory helper.' }
+    . ([scriptblock]::Create($fn.Extent.Text))
+    $current=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $details=Get-BackupTokenDetails $current
+        $lines=@(foreach ($group in $details.Groups) {
+            $value=$group.Sid
+            if ($value -match '^S-1-5-21-(?:[0-9]+-){3}([0-9]+)$') { $value='ACCOUNT-DOMAIN-RID-'+$Matches[1] }
+            elseif ($value -match '^S-1-5-5-[0-9]+-[0-9]+$') { $value='LOGON-SESSION' }
+            elseif ($value -notmatch '^S-1-(?:1|2|3|5|16|18)-(?:[0-9]+-)?[0-9]+$') { $value='OTHER-SID-AUTHORITY-'+($value.Split('-')[2]) }
+            'GROUP '+$value+' FLAGS '+('{0:X8}' -f $group.Attributes)
+        })
+        $lines+=@(foreach ($priv in $details.Privileges) {
+            if ($priv.Name -match '^Se[A-Za-z]+Privilege$') { 'PRIV '+$priv.Name+' FLAGS '+('{0:X8}' -f $priv.Attributes) }
+        })
+        [IO.File]::WriteAllLines(($Result+'.token'),[string[]]$lines)
+    } finally { $current.Dispose() }
     $output=@(& $Runner -ConfigFile $Absent -BackupAccountSid $Sid -CheckOnly -CheckRuntimeIdentity)
     if (($output -join ' ') -notmatch '^PASS: dedicated runtime identity probe;') {
         throw 'Unexpected identity probe result.'
@@ -237,6 +259,18 @@ public static class EsteriumBatchLogonDiagnostic {
     if (-not (Test-Path -LiteralPath $result)) {
         throw ('Real batch identity probe did not return a result; scheduler code '+$info.LastTaskResult)
     }
+    $tokenPath=$result+'.token'
+    if (Test-Path -LiteralPath $tokenPath -PathType Leaf) {
+        $tokenFile=Get-Item -LiteralPath $tokenPath -Force
+        if (($tokenFile.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $tokenFile.Length -gt 16384) {
+            throw 'Unexpected diagnostic token file.'
+        }
+        $tokenLines=@([IO.File]::ReadAllLines($tokenPath))
+        if ($tokenLines.Count -gt 128 -or @($tokenLines | Where-Object {
+            $_ -notmatch '^(?:GROUP (?:S-1-(?:1|2|3|5|16|18)-(?:[0-9]+-)?[0-9]+|ACCOUNT-DOMAIN-RID-[0-9]+|LOGON-SESSION|OTHER-SID-AUTHORITY-[0-9]+)|PRIV Se[A-Za-z]+Privilege) FLAGS [0-9A-F]{8}$'
+        }).Count -ne 0) { throw 'Invalid token diagnostic format.' }
+        $tokenLines | ForEach-Object { Write-Output ('TOKEN '+$_) }
+    } else { throw 'Scheduled token inventory missing.' }
     $message=[IO.File]::ReadAllText($result)
     if ($message -cne 'PASS' -or $info.LastTaskResult -ne 0 -or $state -ne 'Ready') {
         throw ('Real batch identity probe failed: '+$message+'; scheduler code '+$info.LastTaskResult)
