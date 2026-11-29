@@ -9,12 +9,16 @@ param(
     [Parameter(Mandatory = $true)][string]$ConfigFile,
     [switch]$CheckOnly,
     [string]$BackupAccountSid = 'S-1-5-20',
-    [switch]$CheckRuntimeIdentity
+    [switch]$CheckRuntimeIdentity,
+    [switch]$CheckArchiveDirectory
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Windows backup task requires Windows.' }
 $dedicated = $BackupAccountSid -cne 'S-1-5-20'
+if ($CheckArchiveDirectory -and (-not $dedicated -or -not $CheckOnly -or $CheckRuntimeIdentity)) {
+    throw 'Archive commissioning probe requires dedicated SID and CheckOnly without runtime identity mode.'
+}
 function Assert-DedicatedLocalPath([string]$path) {
     if ($dedicated -and ($path -notmatch '^[A-Za-z]:\\' -or $path.Substring(2).Contains(':') -or
         $path -match '[\x00-\x1F*?]' -or $path -match '(?:^|\\)\.\.?(?:\\|$)')) {
@@ -278,6 +282,47 @@ function Assert-DedicatedProtectedPath([string]$path) {
         $cursor = $next
     }
 }
+function Assert-DedicatedArchiveCommissioning([string]$path,[string]$approvedSid) {
+    # Initial commissioning only: pre-created, empty, physical local directory.
+    # Runtime checks for nonempty archives, links and race conditions remain separate.
+    Assert-DedicatedProtectedPath (Split-Path -Parent $path)
+    $entry=Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    if(-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+        throw 'Dedicated archive must be an existing physical directory.'
+    }
+    $acl=Get-Acl -LiteralPath $path
+    $trusted=@('S-1-5-18','S-1-5-32-544')
+    $owner=([Security.Principal.NTAccount]::new($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+    if($owner -notin $trusted -or -not $acl.AreAccessRulesProtected){
+        throw 'Dedicated archive requires trusted ownership and explicit protected ACL.'
+    }
+    $rootRequired=[Security.AccessControl.FileSystemRights]::ReadAndExecute -bor [Security.AccessControl.FileSystemRights]::WriteData
+    $rootAllowed=$rootRequired -bor [Security.AccessControl.FileSystemRights]::Synchronize
+    $childRequired=[Security.AccessControl.FileSystemRights]::Modify
+    $childAllowed=$childRequired -bor [Security.AccessControl.FileSystemRights]::Synchronize
+    $rootRights=0
+    $childRights=0
+    foreach($ace in $acl.Access){
+        if($ace.AccessControlType -ne 'Allow'){throw 'Dedicated archive commissioning refuses deny ACEs.'}
+        $sid=$ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+        if($sid -in $trusted){continue}
+        if($sid -ne $approvedSid){throw 'Dedicated archive grants access to an unapproved identity.'}
+        $rights=$ace.FileSystemRights
+        if($ace.InheritanceFlags -eq 'None' -and $ace.PropagationFlags -eq 'None'){
+            if(($rights -band (-bnot $rootAllowed)) -ne 0){throw 'Dedicated archive root grants excessive rights.'}
+            $rootRights=$rootRights -bor $rights
+        } elseif($ace.InheritanceFlags -eq 'ObjectInherit' -and $ace.PropagationFlags -eq 'InheritOnly'){
+            if(($rights -band (-bnot $childAllowed)) -ne 0){throw 'Dedicated archive child grants excessive rights.'}
+            $childRights=$childRights -bor $rights
+        } else {throw 'Dedicated archive grants ambiguous inheritance rights.'}
+    }
+    if(($rootRights -band $rootRequired) -ne $rootRequired -or ($childRights -band $childRequired) -ne $childRequired){
+        throw 'Dedicated archive lacks explicit root creation or file modification rights.'
+    }
+    if(@(Get-ChildItem -LiteralPath $path -Force | Select-Object -First 1).Count -ne 0){
+        throw 'Initial archive commissioning requires an empty directory.'
+    }
+}
 function Assert-NoSharedReaders([string]$path, [string]$label) {
     $item = Get-Item -LiteralPath $path -Force
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -437,6 +482,10 @@ if ($local.StartsWith($programDir + '\', [StringComparison]::OrdinalIgnoreCase))
 }
 if ($dedicated) {
     Assert-DedicatedBackupDestinations $local @($absoluteConfig,[string]$config.PGPASSFILE,[string]$config.PGSSLROOTCERT,[string]$config.PostgresBin) ([string]$config.ExternalBackupDir) $env:COMPUTERNAME $env:ProgramFiles $env:TEMP
+}
+if ($CheckArchiveDirectory) {
+    Assert-DedicatedArchiveCommissioning $local $BackupAccountSid
+    Write-Output 'PASS: initial dedicated archive commissioning ACL and empty physical directory validated.'
 }
 if ($CheckOnly) {
     Write-Output 'PASS: protected backup task configuration validated; no database, share or scheduler accessed.'

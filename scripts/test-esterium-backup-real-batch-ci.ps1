@@ -287,6 +287,42 @@ try {
         if($staging.Count -ne 0){throw 'Signed provision left staging directories.'}
         Write-Output 'PASS: signed installed provision PLAN, false approval refusal, atomic publication, installed CheckOnly and repeat refusal.'
     }
+    # Separate initial archive commissioning fixture; no backup data is written.
+    # Root grants create-files but not delete-root or change-ACL; file children
+    # inherit Modify. Verify the actual ACL and reject a shared reader.
+    [IO.Directory]::CreateDirectory($fixtureArchive)|Out-Null
+    $archiveAcl=[Security.AccessControl.DirectorySecurity]::new()
+    $archiveAcl.SetAccessRuleProtection($true,$false)
+    $adminSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $archiveAcl.SetOwner($adminSid)
+    foreach($trustedSid in @('S-1-5-18','S-1-5-32-544')){
+        $rule=[Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($trustedSid),'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+        $archiveAcl.AddAccessRule($rule)
+    }
+    $backupSid=[Security.Principal.SecurityIdentifier]::new($sid)
+    $rootRule=[Security.AccessControl.FileSystemAccessRule]::new($backupSid,'ReadAndExecute,WriteData','None','None','Allow')
+    $childRule=[Security.AccessControl.FileSystemAccessRule]::new($backupSid,'Modify','ObjectInherit','InheritOnly','Allow')
+    $archiveAcl.AddAccessRule($rootRule)
+    $archiveAcl.AddAccessRule($childRule)
+    Set-Acl -LiteralPath $fixtureArchive -AclObject $archiveAcl
+    $savedProgramFiles=$env:ProgramFiles
+    try {
+        $env:ProgramFiles=$fixtureProgramFiles
+        $archiveCheck=@(& $runner -ConfigFile $fixtureConfig -BackupAccountSid $sid -CheckOnly -CheckArchiveDirectory)-join ' '
+        if($archiveCheck -notmatch 'PASS: initial dedicated archive commissioning ACL'){throw 'Archive commissioning did not pass.'}
+        $originalArchiveAcl=Get-Acl -LiteralPath $fixtureArchive
+        try {
+            & icacls.exe $fixtureArchive '/grant:r' '*S-1-5-32-545:R'|Out-Null
+            if($LASTEXITCODE -ne 0){throw 'Archive negative ACL setup failed.'}
+            $denied=$false
+            try{& $runner -ConfigFile $fixtureConfig -BackupAccountSid $sid -CheckOnly -CheckArchiveDirectory|Out-Null}
+            catch{$denied=$_.Exception.Message -match 'archive grants access to an unapproved identity'}
+            if(-not $denied){throw 'Archive commissioning accepted shared reader.'}
+        }finally{Set-Acl -LiteralPath $fixtureArchive -AclObject $originalArchiveAcl}
+        $archiveCheck=@(& $runner -ConfigFile $fixtureConfig -BackupAccountSid $sid -CheckOnly -CheckArchiveDirectory)-join ' '
+        if($archiveCheck -notmatch 'PASS: initial dedicated archive commissioning ACL'){throw 'Restored archive ACL rejected.'}
+        Write-Output 'PASS: empty dedicated archive commissioning, forbidden reader rejection and restored ACL.'
+    }finally{$env:ProgramFiles=$savedProgramFiles}
     $fixtureHashes=@{}
     foreach($file in @($fixtureConfig,$fixturePass,$fixtureCA)) {
         $fixtureHashes[$file]=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
