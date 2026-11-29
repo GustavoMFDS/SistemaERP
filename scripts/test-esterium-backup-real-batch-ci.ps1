@@ -39,6 +39,7 @@ $createdUser=$false
 $grantedBatchRight=$false
 $createdRoot=$false
 $createdTask=$false
+$createdSignedDailyTask=$false
 $secret=$null
 $secure=$null
 $failure=$null
@@ -578,6 +579,53 @@ public static class EsteriumBatchLogonDiagnostic {
         if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Installed registration probe created a production-named task.'}
         if((Get-FileHash -LiteralPath $dailyConfig -Algorithm SHA256).Hash -cne $publishedHash){throw 'Installed registration probe changed protected configuration.'}
         Write-Output 'PASS: installed signed registration PLAN, disabled Apply and invalid SID/path/time refusal; no task or config change.'
+        # Exercise the signed candidate's actual registration entry point.
+        # The fixed product name is used only in this isolated full-install lab.
+        $registrationArgs.RegisterDisabledDedicated=$true
+        $registrationArgs.Apply=$true
+        $registrationArgs.BackupCredential=[PSCredential]::new(($env:COMPUTERNAME+'\'+$name),$secure)
+        foreach($field in @('ApprovedManifestSHA256','TrustedPublisherThumbprint')){
+            $bad=$registrationArgs.Clone()
+            $bad[$field]='0'*$bad[$field].Length
+            $denied=$false
+            try{& $installedRegistration @bad|Out-Null}catch{
+                $denied=$_.Exception.Message -match 'approved publisher|approved SHA-256|independently approved|independent release'
+            }
+            if(-not $denied -or (Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue)){
+                throw 'Signed daily registration accepted false release approval.'
+            }
+        }
+        $bad=$registrationArgs.Clone()
+        $bad.BackupCredential=[PSCredential]::new(($env:COMPUTERNAME+'\not-the-approved-account'),$secure)
+        $denied=$false
+        try{& $installedRegistration @bad|Out-Null}catch{$denied=$_.Exception.Message -match 'credential must match the approved local SID'}
+        if(-not $denied -or (Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue)){
+            throw 'Signed daily registration accepted mismatched credential identity.'
+        }
+        # No preexisting task is allowed; mark cleanup before invoking Apply
+        # in case it creates the task but fails during the post-write readback.
+        if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Signed daily fixture task already exists.'}
+        $createdSignedDailyTask=$true
+        $output=@(& $installedRegistration @registrationArgs)-join ' '
+        if($output -notmatch 'PASS: dedicated backup task created DISABLED with create-only registration and protected task ACL'){
+            throw 'Signed daily registration candidate did not pass.'
+        }
+        $registeredDaily=Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction Stop
+        $registeredInfo=Get-ScheduledTaskInfo -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction Stop
+        if($registeredDaily.State -ne 'Disabled' -or $registeredDaily.Settings.Enabled -or $registeredInfo.LastRunTime -ge $eventStart){
+            throw 'Signed daily fixture was enabled or executed.'
+        }
+        $xmlBefore=Export-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction Stop
+        if($xmlBefore.Contains($secret)){throw 'Signed daily task XML contains a credential.'}
+        $denied=$false
+        try{& $installedRegistration @registrationArgs|Out-Null}catch{$denied=$_.Exception.Message -match 'already exists; refusing to replace it'}
+        $xmlAfter=Export-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction Stop
+        if(-not $denied -or $xmlBefore -cne $xmlAfter){throw 'Signed daily registration replaced existing task.'}
+        Unregister-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -Confirm:$false -ErrorAction Stop
+        if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Signed daily fixture remains.'}
+        $createdSignedDailyTask=$false
+        $registrationArgs.Remove('BackupCredential')
+        Write-Output 'PASS: signed create-only daily registration, false approval and credential refusal, repeat refusal, disabled and removed without execution.'
     }
     if(Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue){throw 'Daily fixture task already exists.'}
     $dailyArguments='-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$dailyRunner+'" -ConfigFile "'+$dailyConfig+'" -BackupAccountSid "'+$sid+'"'
@@ -719,6 +767,16 @@ public static class EsteriumBatchLogonDiagnostic {
 } finally {
     $secret=$null
     if ($null -ne $secure) { $secure.Dispose() }
+    if($createdSignedDailyTask){
+        try{
+            $daily=Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction SilentlyContinue
+            if($daily){
+                if($daily.State -in @('Running','Queued')){Stop-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction Stop}
+                Unregister-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -Confirm:$false -ErrorAction Stop
+            }
+            if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction SilentlyContinue){throw 'Signed daily fixture remains.'}
+        }catch{$failure='Signed daily fixture cleanup failed; discard runner.'}
+    }
     if($createdDailyTask){
         try{
             $daily=Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue
