@@ -444,11 +444,28 @@ try {
     try{[IO.Directory]::CreateDirectory((Join-Path $archive 'unexpected-subdirectory'))|Out-Null}
     catch [UnauthorizedAccessException]{$denied=$true}
     if(-not $denied){throw 'Archive subdirectory creation was not denied.'}
-    $denied=$false
     $stage='archive-root-denial'
-    try{[IO.Directory]::Delete($archive,$false)}
-    catch [UnauthorizedAccessException]{$denied=$true}
-    if(-not $denied -or -not [IO.Directory]::Exists($archive)){throw 'Archive root deletion was not denied.'}
+    # .NET Framework Directory.Delete can report a generic IOException on
+    # access denial. Demand the exact native Win32 result instead of treating
+    # arbitrary I/O errors (nonempty directory, sharing violation) as PASS.
+    # Only the empty, unique disposable fixture directory is targeted.
+    if(@(Get-ChildItem -LiteralPath $archive -Force).Count){throw 'Archive root not empty before denial probe.'}
+    Add-Type -Language CSharp -TypeDefinition @"
+using System.Runtime.InteropServices;
+public static class EsteriumFixtureArchiveDeleteProbe {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, EntryPoint="RemoveDirectoryW", ExactSpelling=true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RemoveDirectory(string path);
+    public static int Probe(string path) {
+        if(RemoveDirectory(path)) return 0;
+        return Marshal.GetLastWin32Error();
+    }
+}
+"@
+    $deleteCode=[EsteriumFixtureArchiveDeleteProbe]::Probe($archive)
+    if($deleteCode -ne 5 -or -not [IO.Directory]::Exists($archive)){
+        throw [ComponentModel.Win32Exception]::new($deleteCode)
+    }
     $stage='archive-result'
     [IO.File]::WriteAllText(($Result+'.archive'),'PASS')
     $stage='published-input'
@@ -475,6 +492,10 @@ try {
     elseif($cause -is [IO.IOException]){$kind='io'}
     elseif($cause -is [System.Management.Automation.RuntimeException]){$kind='policy'}
     $code=$cause.HResult -band 0xFFFF
+    if($cause -is [ComponentModel.Win32Exception]){
+        $code=$cause.NativeErrorCode
+        if($code -eq 5){$kind='access-denied'}else{$kind='io'}
+    }
     [IO.File]::WriteAllText($Result,('FAIL: stage='+$stage+' kind='+$kind+' code='+$code))
     exit 1
 }
