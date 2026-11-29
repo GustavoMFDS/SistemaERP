@@ -1,28 +1,94 @@
 #requires -Version 5.1
 <#
   Daily backup task entrypoint for the Windows NetworkService identity.
+  Dedicated local-user support is preflight-only in this candidate.
   Config contains only non-secret settings and file paths, never passwords.
   -CheckOnly validates configuration without opening PostgreSQL/SMB/writing.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$ConfigFile,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [string]$BackupAccountSid = 'S-1-5-20'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Windows backup task requires Windows.' }
+$dedicated = $BackupAccountSid -cne 'S-1-5-20'
+function Assert-DedicatedLocalPath([string]$path) {
+    if ($dedicated -and ($path -notmatch '^[A-Za-z]:\\' -or $path.Substring(2).Contains(':') -or
+        $path -match '[\x00-\x1F*?]' -or $path -match '(?:^|\\)\.\.?(?:\\|$)')) {
+        throw 'Dedicated backup protected inputs must use canonical local drive paths.'
+    }
+}
+if ($dedicated -and -not $CheckOnly) { throw 'Dedicated backup execution is not enabled in this candidate.' }
+Assert-DedicatedLocalPath $ConfigFile
 if (-not [IO.Path]::IsPathRooted($ConfigFile) -or
     -not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) {
     throw 'Backup configuration must be an existing absolute file path.'
 }
 $absoluteConfig = [IO.Path]::GetFullPath($ConfigFile)
+if ($dedicated) {
+    if ($BackupAccountSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$') {
+        throw 'Dedicated backup identity must be an explicit local user SID.'
+    }
+    $sidObject = [Security.Principal.SecurityIdentifier]::new($BackupAccountSid)
+    $user = Get-LocalUser -SID $sidObject -ErrorAction Stop
+    if (-not $user.Enabled -or $user.PrincipalSource -ne 'Local' -or
+        [long]($BackupAccountSid.Split('-')[-1]) -lt 1000) {
+        throw 'Dedicated backup identity must be an enabled non-built-in local user.'
+    }
+    foreach ($group in Get-LocalGroup -ErrorAction Stop) {
+        if ($group.SID.Value -eq 'S-1-5-32-545') { continue }
+        if (@(Get-LocalGroupMember -SID $group.SID -ErrorAction Stop |
+                Where-Object { $_.SID.Value -eq $BackupAccountSid }).Count -gt 0) {
+            throw 'Dedicated backup account belongs to a disallowed local group.'
+        }
+    }
+}
+function Assert-DedicatedProtectedPath([string]$path) {
+    if (-not $dedicated) { return }
+    if ($path -notmatch '^[A-Za-z]:\\' -or $path.Substring(2).Contains(':')) {
+        throw 'Dedicated backup protected inputs must use local drive paths.'
+    }
+    $trusted = @('S-1-5-18','S-1-5-32-544','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $cursor = $path
+    $first = $true
+    while ($cursor) {
+        $entry = Get-Item -LiteralPath $cursor -Force -ErrorAction Stop
+        if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Dedicated backup protected path crosses a reparse point.'
+        }
+        $acl = Get-Acl -LiteralPath $cursor
+        $owner = ([Security.Principal.NTAccount]::new($acl.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value
+        if ($owner -notin $trusted) { throw 'Dedicated backup protected path has an unapproved owner.' }
+        $mask = [Security.AccessControl.FileSystemRights]::Delete -bor
+            [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [Security.AccessControl.FileSystemRights]::TakeOwnership
+        if ($first -and -not $entry.PSIsContainer) {
+            $mask = $mask -bor [Security.AccessControl.FileSystemRights]::Write
+        }
+        foreach ($ace in $acl.Access) {
+            if ($ace.AccessControlType -ne 'Allow' -or
+                ($ace.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) { continue }
+            $sid = $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
+            if ($sid -notin $trusted -and ($ace.FileSystemRights -band $mask) -ne 0) {
+                throw 'Dedicated backup protected path can be modified or replaced by an unapproved identity.'
+            }
+        }
+        $first = $false
+        $next = Split-Path -Parent $cursor
+        if (-not $next -or $next -eq $cursor) { break }
+        $cursor = $next
+    }
+}
 function Assert-NoSharedReaders([string]$path, [string]$label) {
     $item = Get-Item -LiteralPath $path -Force
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "Backup $label must not be a symbolic link."
     }
     $acl = Get-Acl -LiteralPath $path
-    $networkServiceCanRead = $false
+    $approvedAccountCanRead = $false
     foreach ($ace in $acl.Access) {
         if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
         $canRead = ($ace.FileSystemRights -band [Security.AccessControl.FileSystemRights]::ReadData) -ne 0
@@ -33,10 +99,10 @@ function Assert-NoSharedReaders([string]$path, [string]$label) {
         # A blocklist of Everyone/Users/Authenticated Users is insufficient:
         # a domain group or another local account may also read or replace
         # protected backup credentials. Fail closed for ANY unrelated SID.
-        if ($sid -notin @('S-1-5-18', 'S-1-5-20', 'S-1-5-32-544')) {
+        if ($sid -notin @('S-1-5-18', $BackupAccountSid, 'S-1-5-32-544')) {
             throw "Backup $label grants rights to an unapproved Windows identity."
         }
-        if ($sid -eq 'S-1-5-20') {
+        if ($sid -eq $BackupAccountSid) {
             # This service must be able to read the configuration/password
             # but not rewrite its own connection authority or trust material.
             $unsafeWrites = [Security.AccessControl.FileSystemRights]::WriteData -bor
@@ -47,13 +113,13 @@ function Assert-NoSharedReaders([string]$path, [string]$label) {
                 [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
                 [Security.AccessControl.FileSystemRights]::TakeOwnership
             if (($ace.FileSystemRights -band $unsafeWrites) -ne 0) {
-                throw "NetworkService must have read-only ACL access to backup $label."
+                throw "Backup account must have read-only ACL access to backup $label."
             }
-            if ($canRead) { $networkServiceCanRead = $true }
+            if ($canRead) { $approvedAccountCanRead = $true }
         }
     }
-    if (-not $networkServiceCanRead) {
-        throw "NetworkService needs an explicit file read ACL for backup $label."
+    if (-not $approvedAccountCanRead) {
+        throw "Backup account needs an explicit file read ACL for backup $label."
     }
 }
 function Assert-ProtectedTLSRoot([string]$path) {
@@ -82,6 +148,7 @@ function Assert-ProtectedTLSRoot([string]$path) {
         }
     }
 }
+Assert-DedicatedProtectedPath $absoluteConfig
 Assert-NoSharedReaders $absoluteConfig 'configuration'
 $config = Get-Content -LiteralPath $absoluteConfig -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
 if ($null -eq $config -or $config -isnot [PSCustomObject]) {
@@ -123,6 +190,7 @@ if ([string]$config.RetentionDays -notmatch '^[0-9]{1,4}$' -or
     throw 'Backup retention must be 7 to 3650 days.'
 }
 foreach ($field in @('PGPASSFILE', 'PGSSLROOTCERT', 'PostgresBin', 'BackupDir')) {
+    Assert-DedicatedLocalPath ([string]$config.$field)
     if (-not [IO.Path]::IsPathRooted([string]$config.$field)) {
         throw "Backup path must be absolute: $field"
     }
@@ -139,6 +207,8 @@ if (-not (Test-Path -LiteralPath $config.PGPASSFILE -PathType Leaf) -or
     -not (Test-Path -LiteralPath $config.PGSSLROOTCERT -PathType Leaf)) {
     throw 'Backup requires existing password file and PostgreSQL TLS CA certificate.'
 }
+Assert-DedicatedProtectedPath ([IO.Path]::GetFullPath([string]$config.PGPASSFILE))
+Assert-DedicatedProtectedPath ([IO.Path]::GetFullPath([string]$config.PGSSLROOTCERT))
 Assert-NoSharedReaders ([IO.Path]::GetFullPath([string]$config.PGPASSFILE)) 'PostgreSQL password file'
 Assert-ProtectedTLSRoot ([IO.Path]::GetFullPath([string]$config.PGSSLROOTCERT))
 if ((Get-Item -LiteralPath $config.PGSSLROOTCERT).Length -eq 0 -or
@@ -149,6 +219,13 @@ if (-not (Test-Path -LiteralPath $config.PostgresBin -PathType Container)) {
     throw 'PostgreSQL tools folder is unavailable.'
 }
 foreach ($exe in @('pg_dump.exe', 'pg_restore.exe', 'psql.exe')) {
+    if ($dedicated) {
+        $expectedBin = Join-Path $env:ProgramFiles 'PostgreSQL\16\bin'
+        if (-not [string]::Equals([IO.Path]::GetFullPath([string]$config.PostgresBin).TrimEnd('\'),$expectedBin,[StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Dedicated backup requires installed PostgreSQL 16 tools.'
+        }
+        Assert-DedicatedProtectedPath (Join-Path $expectedBin $exe)
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $config.PostgresBin $exe) -PathType Leaf)) {
         throw "PostgreSQL backup utility is missing: $exe"
     }

@@ -86,6 +86,31 @@ try {
         $result = & icacls.exe $file '/inheritance:r' '/grant:r' '*S-1-5-20:R' '*S-1-5-18:F' '*S-1-5-32-544:F' 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Synthetic ACL setup failed: $result" }
     }
+    # Dedicated account mode is deliberately preflight-only. Reject system and
+    # group SIDs, names, inline/UNC inputs and any attempted runtime execution.
+    foreach ($badSid in @('S-1-5-18','S-1-5-19','S-1-5-32-544','Everyone','')) {
+        $denied=$false
+        try { & $runner -ConfigFile $configPath -BackupAccountSid $badSid -CheckOnly | Out-Null }
+        catch { $denied=$_.Exception.Message -match 'explicit local user SID' }
+        if (-not $denied) { throw 'Dedicated preflight accepted a non-local-user SID.' }
+    }
+    $fakeSid='S-1-5-21-123456789-123456789-123456789-12345'
+    $denied=$false
+    try { & $runner -ConfigFile $configPath -BackupAccountSid $fakeSid | Out-Null }
+    catch { $denied=$_.Exception.Message -match 'execution is not enabled' }
+    if (-not $denied) { throw 'Unreviewed dedicated runtime execution was not rejected.' }
+    $denied=$false
+    try { & $runner -ConfigFile '\\not-contacted\backup\config.json' -BackupAccountSid $fakeSid -CheckOnly | Out-Null }
+    catch { $denied=$_.Exception.Message -match 'canonical local drive paths' }
+    if (-not $denied) { throw 'Dedicated preflight did not reject UNC before file probing.' }
+    $denied=$false
+    try { & $runner -ConfigFile $configPath -BackupAccountSid $fakeSid -CheckOnly | Out-Null }
+    catch { $denied=$true }
+    if (-not $denied) { throw 'Dedicated preflight accepted a nonexistent local account.' }
+    $explicitLegacy=@(& $runner -ConfigFile $configPath -BackupAccountSid 'S-1-5-20' -CheckOnly) -join ' '
+    if ($explicitLegacy -notmatch 'PASS: protected backup task configuration validated') {
+        throw 'Explicit legacy account no longer accepts protected configuration.'
+    }
     $accepted = @(& $runner -ConfigFile $configPath -CheckOnly) -join ' '
     if ($accepted -notmatch 'PASS: protected backup task configuration validated') {
         throw 'Valid protected backup config was rejected.'
