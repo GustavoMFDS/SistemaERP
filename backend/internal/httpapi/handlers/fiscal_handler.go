@@ -720,12 +720,27 @@ func (h *FiscalHandler) DownloadXML(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	name, content, err := h.svc.DownloadXML(r.Context(), au.TenantID, id)
+	requestID, ip, userAgent := audit.RequestContext(r)
+	name, content, err := h.svc.DownloadXML(r.Context(), au.TenantID, id, audit.Event{
+		ActorUserID: au.UserID, RequestID: requestID, IP: ip, UserAgent: userAgent,
+	})
 	if err != nil {
-		writeError(w, r, http.StatusNotFound, "not_found", "arquivo nao encontrado", nil)
+		status := http.StatusInternalServerError
+		switch err {
+		case common.ErrValidation:
+			status = http.StatusUnprocessableEntity
+		case common.ErrForbidden:
+			status = http.StatusForbidden
+		case common.ErrNotFound:
+			status = http.StatusNotFound
+		case common.ErrConflict:
+			status = http.StatusConflict
+		}
+		writeError(w, r, status, errorCodeForStatus(status), "nao foi possivel liberar o arquivo", nil)
 		return
 	}
-	recordAudit(h.audit, r, au.TenantID, au.UserID, "fiscal.nfe_xml.download", "invoice_xml_file", id, "success", nil)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", "application/xml")
 	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
 	w.WriteHeader(http.StatusOK)
