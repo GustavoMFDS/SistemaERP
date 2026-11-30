@@ -111,21 +111,21 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		t.Fatal("consent creation not rolled back")
 	}
 	goodAudit := audit.Event{ActorUserID: admin}
-	request := privacyapp.CreateRequest{SubjectType: "user", SubjectID: &shared, RequestType: "export"}
-	if id, err := svc.CreateRequest(ctx, a, admin, "request-ci", request, badAudit); err == nil || id != "" {
+	createRequest := privacyapp.CreateRequest{SubjectType: "user", SubjectID: &shared, RequestType: "export"}
+	if id, err := svc.CreateRequest(ctx, a, admin, "request-ci", createRequest, badAudit); err == nil || id != "" {
 		t.Fatal("request committed without audit")
 	}
 	var requestCount int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM data_subject_requests WHERE tenant_id=$1", a).Scan(&requestCount); err != nil || requestCount != 0 {
 		t.Fatal("request not rolled back")
 	}
-	if _, err := svc.CreateRequest(ctx, c, admin, "request-ci", request, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := svc.CreateRequest(ctx, c, admin, "request-ci", createRequest, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("unrelated tenant request: %v", err)
 	}
-	if _, err := svc.CreateRequest(ctx, a, shared, "request-ci", request, goodAudit); !errors.Is(err, common.ErrValidation) {
+	if _, err := svc.CreateRequest(ctx, a, shared, "request-ci", createRequest, goodAudit); !errors.Is(err, common.ErrValidation) {
 		t.Fatalf("mismatched audit identity: %v", err)
 	}
-	createdRequest, err := svc.CreateRequest(ctx, a, admin, "request-ci", request, goodAudit)
+	createdRequest, err := svc.CreateRequest(ctx, a, admin, "request-ci", createRequest, goodAudit)
 	if err != nil {
 		t.Fatal(err)
 	}
