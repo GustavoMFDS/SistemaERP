@@ -38,6 +38,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Start disposable PostgreSQL, Redis and migrations
         run: docker compose up -d db redis migrate
+      - name: Seed disposable compiled-SPA test identities
+        run: docker compose run --rm seed
       - name: Build final Vite assets for same-origin Go serving
         env:
           VITE_API_BASE_URL: ''
@@ -495,6 +497,14 @@ jobs:
       - run: npm run lint
       - run: npm run build
       - run: npm run test:brand
+      - name: Verify shared historical brand length policy
+        run: node --experimental-strip-types scripts/test-public-brand-name.mjs
+      - name: Verify oversized brand falls back in compiled HTML and manifest
+        env:
+          VITE_APP_BRAND_NAME: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        run: |
+          npm run build
+          npm run test:brand
 
   integration:
     runs-on: ubuntu-latest

@@ -3,10 +3,10 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { resolvePublicBrandName } from './src/lib/brand-name.ts'
 
 const appRoot = fileURLToPath(new URL('.', import.meta.url))
 const manifestTemplatePath = fileURLToPath(new URL('./manifest.webmanifest.template.json', import.meta.url))
-const defaultBrandName = 'Esterium ERP'
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
@@ -48,7 +48,7 @@ function publicBrandPlugin(brandName: string): Plugin {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, appRoot, 'VITE_')
-  const brandName = env.VITE_APP_BRAND_NAME?.trim() || defaultBrandName
+  const brandName = resolvePublicBrandName(env.VITE_APP_BRAND_NAME)
 
   return {
     plugins: [react(), tailwindcss(), publicBrandPlugin(brandName)],
