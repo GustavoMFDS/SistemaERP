@@ -247,6 +247,15 @@ func (s *InventoryService) Adjust(ctx context.Context, tenantID string, actorUse
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Resolve the product in this transaction and tenant before inserting a
+	// balance. An absent or foreign product is a not-found, not a DB error.
+	products, err := s.products.GetManyByIDs(ctx, tx, tenantID, []string{req.ProductID})
+	if err != nil {
+		return err
+	}
+	if _, ok := products[req.ProductID]; !ok {
+		return common.ErrNotFound
+	}
 	if err := s.inv.EnsureBalanceRow(ctx, tx, tenantID, req.ProductID); err != nil {
 		return err
 	}

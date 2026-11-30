@@ -181,6 +181,10 @@ func (h *InventoryHandler) Adjust(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusUnprocessableEntity
 		case common.ErrInsufficientStock:
 			status = http.StatusConflict
+		case common.ErrNotFound:
+			status = http.StatusNotFound
+		case common.ErrForbidden:
+			status = http.StatusForbidden
 		}
 		writeError(w, r, status, errorCodeForStatus(status), friendlyErrorMessage(err), nil)
 		return
