@@ -20,8 +20,8 @@ $destination = [IO.Path]::GetFullPath($DestinationDir)
 [IO.Directory]::CreateDirectory($destination) | Out-Null
 $target = Join-Path $destination $source.Name
 $checksumTarget = "$target.sha256"
-if ((Test-Path -LiteralPath $target -PathType Leaf) -or
-    (Test-Path -LiteralPath $checksumTarget -PathType Leaf)) {
+if ((Test-Path -LiteralPath $target) -or
+    (Test-Path -LiteralPath $checksumTarget)) {
     throw 'External backup already exists; refusing to overwrite it.'
 }
 $hash = (Get-FileHash -LiteralPath $source.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -39,10 +39,17 @@ try {
     if ((Test-Path -LiteralPath $target) -or (Test-Path -LiteralPath $checksumTarget)) {
         throw 'A concurrent backup already created this archive.'
     }
-    Move-Item -LiteralPath $staging -Destination $target -ErrorAction Stop
-    Move-Item -LiteralPath $stagingChecksum -Destination $checksumTarget -ErrorAction Stop
+    # The two-argument File.Move has exact destination semantics and refuses
+    # an existing file or directory even if it appeared after the check.
+    # Never interpret an existing directory as a container for publication.
+    [IO.File]::Move($staging,$target)
+    [IO.File]::Move($stagingChecksum,$checksumTarget)
     $verifiedHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($verifiedHash -ne $hash) { throw 'External final SHA256 mismatch.' }
+    $verifiedSidecar = [IO.File]::ReadAllText($checksumTarget)
+    if ($verifiedSidecar -cne ("$hash  $($source.Name)" + [Environment]::NewLine)) {
+        throw 'External final checksum sidecar mismatch.'
+    }
     Write-Output 'PASS: external archive copied and SHA256 verified'
 } finally {
     if (Test-Path -LiteralPath $staging) {

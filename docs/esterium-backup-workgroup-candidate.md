@@ -211,3 +211,7 @@ Commit local para preservar os CIs em andamento.
 ## Incremento 27 - protecao da cadeia de ancestrais SMB
 
 Novo gate conservador de owner e ACE aplicavel em cada ancestral, incluindo direitos genericos, exclusao de filhos, alteracao ACL/owner e atributos. Treze novos casos sinteticos PASS (3 positivos e 10 negativos); total 50 casos locais. Sem SMB ou alteracao ACL. Nao e calculo de acesso efetivo nem prova de hardware distinto/persistencia. CI 46324317922 e Setup 46324317976 ainda em execucao na consulta. Commits locais preservados; sem novos resets NVMe (5 desde boot).
+
+## Incremento 28 - publicacao externa em caminhos exatos
+
+Head d6dfa213: CI 46326267902 job 141545685887 PASS 50 casos sinteticos SMB e helper externo; CI geral 20/21 e Setup 46326267884 ainda em andamento na consulta. Auditoria do helper encontrou checagem inicial limitada a Leaf e Move-Item com semantica de diretorio existente. Candidato recusa qualquer entrada nos dois destinos, usa File.Move de dois argumentos sem overwrite para ambas publicacoes e rele o sidecar final. Quatro colisoes de arquivo/diretorio em dump/sidecar e uma prova de semantica nativa acrescentadas. AST e diff check PASS; testes com arquivos reservados ao CI hospedado. Nao garante publicacao atomica do par, durabilidade, integridade contra escritor concorrente ou autenticacao SMB. Falha entre renames pode deixar dump isolado: preservar, nao sobrescrever nem remover automaticamente. Runtime dedicado permanece bloqueado. Commit local ate conclusao dos workflows atuais; nenhum backup real acessado.
