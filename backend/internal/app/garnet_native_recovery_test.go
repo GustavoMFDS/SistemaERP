@@ -129,23 +129,7 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 		var consumed, allowed, failures atomic.Int32
 		var deadline, canceled, other atomic.Int32
 		var wg sync.WaitGroup
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				ok, err := store.Consume(ctx, parallelToken, user)
-				if err != nil {
-					failures.Add(1)
-				} else if ok {
-					consumed.Add(1)
-				}
-			}()
-		}
-		wg.Wait()
-		if failures.Load() != 0 || consumed.Load() != 1 {
-			t.Fatalf("16-worker refresh contract: consumed=%d failures=%d", consumed.Load(), failures.Load())
-		}
-		consume(parallelToken, user, false)
+		t.Log("DIAGNOSTIC: rate limiter batch before 16-worker refresh batch")
 		diagnostic.enabled.Store(true)
 		started := time.Now()
 		for range workers {
@@ -212,6 +196,24 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 			t.Logf("second independent batch: elapsed-ms=%d allowed=%d errors=%d transport=%d success=%d", time.Since(secondStarted).Milliseconds(), secondAllowed.Load(), secondErrors.Load(), diagnostic.counts["transport-transient"], diagnostic.counts["success"])
 			t.Fatalf("16-worker limiter contract: allowed=%d failures=%d deadline=%d canceled=%d other=%d", allowed.Load(), failures.Load(), deadline.Load(), canceled.Load(), other.Load())
 		}
+		t.Log("DIAGNOSTIC: first limiter batch passed; starting refresh batch")
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, err := store.Consume(ctx, parallelToken, user)
+				if err != nil {
+					failures.Add(1)
+				} else if ok {
+					consumed.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if failures.Load() != 0 || consumed.Load() != 1 {
+			t.Fatalf("16-worker refresh contract: consumed=%d failures=%d", consumed.Load(), failures.Load())
+		}
+		consume(parallelToken, user, false)
 		t.Log("PASS: 16-worker native Garnet refresh and limiter contract")
 		for _, token := range []string{active, used, revoked} {
 			if err := store.Save(ctx, token, user, 300); err != nil {
