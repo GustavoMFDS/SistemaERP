@@ -139,9 +139,41 @@ function Wait-ERPReady([int]$Port, [int]$TimeoutSeconds) {
     $service = Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'" -ErrorAction SilentlyContinue
     throw ('ERP HTTPS readiness failed; SCM state={0}.' -f $service.State)
 }
+function Write-RateLimitDiagnostic([string]$Origin) {
+    # Collect only bounded rate-limit metrics from this hosted fixture,
+    # over normal trusted HTTPS. Never print the token, headers, raw
+    # response, exception details or any other metric.
+    try {
+        $metricsPath=Join-Path $env:ProgramData 'Esterium\Secrets\metrics.secret'
+        $metricsToken=[IO.File]::ReadAllText($metricsPath).Trim()
+        $handler=[Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect=$false
+        $client=[Net.Http.HttpClient]::new($handler)
+        try {
+            $client.Timeout=[TimeSpan]::FromSeconds(8)
+            $client.DefaultRequestHeaders.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$metricsToken)
+            $response=$client.GetAsync($origin.TrimEnd('/')+'/metrics').GetAwaiter().GetResult()
+            try {
+                if([int]$response.StatusCode -ne 200){throw 'Metrics request not successful.'}
+                $body=$response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                $safePattern='^sistemaemgo_security_rate_limit_backend_failures_total\{policy="(?:auth_login|auth_login_identifier|auth_login_ip_identifier|auth_refresh|auth_logout|sales_create|product_import|fiscal|startup_contract|other)",reason="(?:deadline|canceled|unavailable|backend-error)"\} [0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
+                $durationPattern='^sistemaemgo_security_rate_limit_backend_duration_seconds_(?:bucket\{le="(?:0\.005|0\.025|0\.05|0\.1|0\.15|0\.2|0\.5|1|\+Inf)",|(?:count|sum)\{)outcome="(?:ok|deadline|canceled|unavailable|backend-error)",policy="(?:auth_login|auth_login_identifier|auth_login_ip_identifier|auth_refresh|auth_logout|sales_create|product_import|fiscal|startup_contract|other)",pool="(?:available|busy)"\} [0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
+                $lines=@($body -split '\r?\n' | Where-Object {$_ -cmatch $safePattern -or $_ -cmatch $durationPattern})
+                if($lines.Count){
+                    $lines | ForEach-Object { Write-Output ('RATE-LIMIT-DIAGNOSTIC: '+$_) }
+                }else{Write-Output 'RATE-LIMIT-DIAGNOSTIC: no matching counter samples.'}
+            }finally{$response.Dispose()}
+        }finally{$client.Dispose();$metricsToken=$null}
+    }catch{Write-Warning 'Rate-limit metrics diagnostic unavailable; acceptance result unchanged.'}
+}
 function Assert-AdminLogin([string]$Origin) {
     $body = @{ email = $global:LabAdminEmail; password = $global:LabAdminPassword } | ConvertTo-Json -Compress
-    $response = Invoke-RestMethod -Uri ($Origin + '/api/v1/auth/login') -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 15
+    try {
+        $response = Invoke-RestMethod -Uri ($Origin + '/api/v1/auth/login') -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 15
+    } catch {
+        Write-RateLimitDiagnostic $Origin
+        throw
+    }
     if ([string]::IsNullOrWhiteSpace([string]$response.token.access_token)) { throw 'Synthetic first administrator could not sign in to the installed HTTPS ERP.' }
 }
 function Assert-FirewallRule([int]$Port, [string]$ExpectedRemoteAddress) {
@@ -572,30 +604,7 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         $env:ESTERIUM_LAB_EVIDENCE_DIR = $evidence
         & npx.cmd playwright test --config playwright.installed-lab.config.ts
         $browserExit=$LASTEXITCODE
-        # Collect only bounded rate-limit metrics from this hosted fixture,
-        # over normal trusted HTTPS. Never print the token, headers, raw
-        # response, exception details or any other metric.
-        try {
-            $metricsPath=Join-Path $env:ProgramData 'Esterium\Secrets\metrics.secret'
-            $metricsToken=[IO.File]::ReadAllText($metricsPath).Trim()
-            $handler=[Net.Http.HttpClientHandler]::new()
-            $handler.AllowAutoRedirect=$false
-            $client=[Net.Http.HttpClient]::new($handler)
-            try {
-                $client.Timeout=[TimeSpan]::FromSeconds(8)
-                $client.DefaultRequestHeaders.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$metricsToken)
-                $response=$client.GetAsync($origin.TrimEnd('/')+'/metrics').GetAwaiter().GetResult()
-                try {
-                    if([int]$response.StatusCode -ne 200){throw 'Metrics request not successful.'}
-                    $body=$response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-                    $safePattern='^sistemaemgo_security_rate_limit_backend_failures_total\{policy="(?:auth_login|auth_login_identifier|auth_login_ip_identifier|auth_refresh|auth_logout|sales_create|product_import|fiscal|startup_contract|other)",reason="(?:deadline|canceled|unavailable|backend-error)"\} [0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
-                    $lines=@($body -split '\r?\n' | Where-Object {$_ -cmatch $safePattern})
-                    if($lines.Count){
-                        $lines | ForEach-Object { Write-Output ('RATE-LIMIT-DIAGNOSTIC: '+$_) }
-                    }else{Write-Output 'RATE-LIMIT-DIAGNOSTIC: no matching counter samples.'}
-                }finally{$response.Dispose()}
-            }finally{$client.Dispose();$metricsToken=$null}
-        }catch{Write-Warning 'Rate-limit metrics diagnostic unavailable; browser result unchanged.'}
+        Write-RateLimitDiagnostic $origin
         if ($browserExit -ne 0) { throw 'Installed-service Playwright acceptance failed.' }
     }
     finally {

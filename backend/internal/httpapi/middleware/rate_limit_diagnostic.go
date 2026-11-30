@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -36,4 +37,27 @@ func recordRateLimitFailure(name string, err error) {
 	metricsOnce.Do(initMetrics)
 	policy, reason := rateLimitFailureLabels(name, err)
 	rateLimitBackendFailures.WithLabelValues(policy, reason).Inc()
+}
+
+var rateLimitBackendDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+	Namespace: "sistemaemgo",
+	Subsystem: "security",
+	Name:      "rate_limit_backend_duration_seconds",
+	Help:      "Redis rate limit operation duration including pool wait and transport.",
+	Buckets:   []float64{0.005, 0.025, 0.05, 0.1, 0.15, 0.2, 0.5, 1},
+}, []string{"policy", "outcome", "pool"})
+
+// Pool state is a point-in-time observation, not attribution of a failure.
+// A busy pool can become idle before the command acquires a connection.
+func recordRateLimitDuration(name string, err error, elapsed time.Duration, busy bool) {
+	metricsOnce.Do(initMetrics)
+	policy, outcome := rateLimitFailureLabels(name, err)
+	if err == nil {
+		outcome = "ok"
+	}
+	pool := "available"
+	if busy {
+		pool = "busy"
+	}
+	rateLimitBackendDuration.WithLabelValues(policy, outcome, pool).Observe(elapsed.Seconds())
 }

@@ -58,3 +58,20 @@ func TestRateLimitDiagnosticCountsFailClosedOnly(t *testing.T) {
 		t.Fatal("development fallback wrongly counted")
 	}
 }
+
+func TestRateLimitDurationUsesBoundedLabels(t *testing.T) {
+	observer := rateLimitBackendDuration.WithLabelValues("other", "deadline", "busy")
+	readCount := func() uint64 {
+		t.Helper()
+		m := &dto.Metric{}
+		if err := observer.(interface{ Write(*dto.Metric) error }).Write(m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetHistogram().GetSampleCount()
+	}
+	before := readCount()
+	recordRateLimitDuration("synthetic-secret", fmt.Errorf("synthetic-secret: %w", context.DeadlineExceeded), 200*time.Millisecond, true)
+	if readCount() != before+1 {
+		t.Fatal("bounded duration observation missing")
+	}
+}

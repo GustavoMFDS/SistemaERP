@@ -126,7 +126,11 @@ return count`
 	redisCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
 
+	stats := rdb.PoolStats()
+	busy := stats.TotalConns > 0 && stats.IdleConns == 0
+	started := time.Now()
 	count, err := rdb.Eval(redisCtx, script, []string{redisKey}, window.Milliseconds()).Int64()
+	recordRateLimitDuration(name, err, time.Since(started), busy)
 	if err != nil {
 		return false, err
 	}
