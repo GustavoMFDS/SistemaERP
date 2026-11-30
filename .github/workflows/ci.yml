@@ -2159,6 +2159,18 @@ jobs:
             ./tests/integration/... | tee /tmp/esterium-supplier-rerun.log
           passed="$(grep -Fc -- '--- PASS: TestProcurementRepo_TenantIsolation ' /tmp/esterium-supplier-rerun.log || true)"
           test "$passed" -eq 2
+      - name: Verify read-only historical tenant relationship preflight
+        run: |
+          set -euo pipefail
+          docker compose exec -T db psql -X -qAt -U sistemaemgo -d sistemaemgo -v ON_ERROR_STOP=1 \
+            < scripts/tenant-relational-preflight-v54.sql > /tmp/esterium-tenant-relations.txt
+          test "$(wc -l < /tmp/esterium-tenant-relations.txt)" -eq 21
+          test "$(sort -u /tmp/esterium-tenant-relations.txt | wc -l)" -eq 21
+          if grep -Ev '^(root|actor)\.[a-z_.]+\|[0-9]+$' /tmp/esterium-tenant-relations.txt; then
+            echo 'Unexpected preflight output shape'
+            exit 1
+          fi
+          cat /tmp/esterium-tenant-relations.txt
       - name: Exercise NFC-e reservation and isolation on a disposable database
         env:
           TEST_DATABASE_URL: postgres://sistemaemgo:sistemaemgo@localhost:5433/sistemaemgo_fiscal_disposable_ci?sslmode=disable
