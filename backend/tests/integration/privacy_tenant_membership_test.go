@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
@@ -14,6 +15,12 @@ import (
 	authinfra "github.com/example/sistemaemgo/internal/modules/auth/infrastructure"
 	"github.com/example/sistemaemgo/internal/modules/common"
 	privacyinfra "github.com/example/sistemaemgo/internal/modules/privacy/infrastructure"
+	salesapp "github.com/example/sistemaemgo/internal/modules/sales/application"
+	salesinfra "github.com/example/sistemaemgo/internal/modules/sales/infrastructure"
+	"github.com/example/sistemaemgo/internal/modules/team"
+	"github.com/example/sistemaemgo/internal/platform"
+	"github.com/example/sistemaemgo/internal/platform/db"
+	"github.com/go-playground/validator/v10"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,7 +43,7 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
 		for _, id := range tenants {
-			for _, q := range []string{"DELETE FROM audit_logs WHERE tenant_id=$1", "DELETE FROM data_subject_requests WHERE tenant_id=$1"} {
+			for _, q := range []string{"DELETE FROM audit_logs WHERE tenant_id=$1", "DELETE FROM data_subject_requests WHERE tenant_id=$1", "DELETE FROM cash_session_reconciliations WHERE tenant_id=$1", "DELETE FROM cash_sessions WHERE tenant_id=$1", "DELETE FROM cash_registers WHERE tenant_id=$1"} {
 				if _, err := pool.Exec(cleanup, q, id); err != nil {
 					t.Errorf("cleanup privacy audit fixture: %v", err)
 				}
@@ -98,6 +105,54 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		return audit.Event{TenantID: tenant, ActorUserID: admin, Action: action,
 			ResourceType: "data_subject_request", ResourceID: uuid.NewString(), Outcome: "success"}
 	}
+	// The fixture owns its tenants. Cash opening must serialize with
+	// privacy and team deactivation, including an already in-flight opening.
+	cashRepo := salesinfra.NewCashRepo(pool)
+	cashSvc := salesapp.NewCashService(db.NewPgxUnitOfWork(pool), cashRepo, nil, audit.New(pool, slog.Default()), validator.New(), slog.Default())
+	teamSvc := team.New(pool, audit.New(pool, slog.Default()))
+	register, err := cashRepo.EnsureDefaultRegister(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opening, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opening.Rollback(context.Background())
+	session, err := cashRepo.OpenSession(ctx, opening, a, register, shared, platform.NewMoneyCents(0), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := make(chan error, 1)
+	go func() {
+		blocked <- repo.BlockSubject(ctx, a, "user", shared, event(a, "privacy.subject.block"))
+	}()
+	select {
+	case err := <-blocked:
+		t.Fatalf("deactivation returned before opening committed: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := opening.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-blocked:
+		if !errors.Is(err, common.ErrConflict) {
+			t.Fatalf("open cash must block privacy deactivation: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("deactivation did not resume")
+	}
+	disabled := false
+	if err := teamSvc.UpdateMember(ctx, a, admin, shared, "", &disabled, "", "", ""); !errors.Is(err, common.ErrConflict) {
+		t.Fatalf("open cash must block team deactivation: %v", err)
+	}
+	if active, err := auth.UserHasTenant(ctx, shared, a); err != nil || !active {
+		t.Fatal("guard modified membership")
+	}
+	if _, err := cashSvc.CloseSession(ctx, a, admin, session, salesapp.CashCloseRequest{ClosingAmount: platform.NewMoneyCents(0)}); err != nil {
+		t.Fatal(err)
+	}
 	// Invalid inet input makes the real audit INSERT fail. The membership
 	// update must roll back with it, not merely log an error after commit.
 	failingEvent := event(a, "privacy.subject.block")
@@ -113,6 +168,11 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 	}
 	if err := repo.BlockSubject(ctx, a, "user", shared, event(a, "privacy.subject.block")); err != nil {
 		t.Fatal(err)
+	}
+	// Opposite order: after deactivation commits, a stale authenticated
+	// caller may not open a new session in that company.
+	if _, err := cashSvc.OpenSession(ctx, a, shared, salesapp.CashOpenRequest{}); !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("inactive membership opened cash: %v", err)
 	}
 	for tenant, want := range map[string]bool{a: false, b: true} {
 		ok, err := auth.UserHasTenant(ctx, shared, tenant)

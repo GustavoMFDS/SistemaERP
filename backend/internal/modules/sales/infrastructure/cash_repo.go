@@ -79,6 +79,22 @@ func (r *CashRepo) GetOpenSession(ctx context.Context, tenantID string) (sales.C
 }
 
 func (r *CashRepo) OpenSession(ctx context.Context, tx db.DBTX, tenantID string, registerID, userID string, openingAmount platform.Money, notes *string) (string, error) {
+	// Match privacy/team administrative lock order. A membership cannot be
+	// disabled between this check and the committed cash opening.
+	var company string
+	if err := tx.QueryRow(ctx, "SELECT id::text FROM companies WHERE id=$1 FOR UPDATE", tenantID).Scan(&company); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", common.ErrForbidden
+		}
+		return "", err
+	}
+	var member bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, userID).Scan(&member); err != nil {
+		return "", err
+	}
+	if !member {
+		return "", common.ErrForbidden
+	}
 	var id string
 	err := tx.QueryRow(ctx, `
 		INSERT INTO cash_sessions(tenant_id, cash_register_id, opened_by_user_id, opening_amount, notes)

@@ -39,9 +39,16 @@ func TestOpeningStockBatchIsAtomicReplaySafeAndTenantScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var actorID string
-	if err := pool.QueryRow(ctx, `SELECT id::text FROM users WHERE active=true LIMIT 1`).Scan(&actorID); err != nil {
-		t.Fatalf("seed user required: %v", err)
+	if err := pool.QueryRow(ctx, "INSERT INTO users(email,name,password_hash,active) VALUES ($1,'Opening stock CI','not-a-real-password-hash',true) RETURNING id::text", fmt.Sprintf("opening-stock-%d@example.invalid", time.Now().UnixNano())).Scan(&actorID); err != nil {
+		t.Fatalf("create owned actor: %v", err)
 	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if _, err := pool.Exec(cleanup, "DELETE FROM users WHERE id=$1", actorID); err != nil {
+			t.Errorf("cleanup owned actor: %v", err)
+		}
+	}()
 	var tenantA, tenantB string
 	now := time.Now().UnixNano()
 	for i := 0; i < 2; i++ {
@@ -68,9 +75,19 @@ func TestOpeningStockBatchIsAtomicReplaySafeAndTenantScoped(t *testing.T) {
 			_, _ = pool.Exec(cleanupCtx, `DELETE FROM inventory_balances WHERE tenant_id=$1`, tenant)
 			_, _ = pool.Exec(cleanupCtx, `DELETE FROM opening_stock_batches WHERE tenant_id=$1`, tenant)
 			_, _ = pool.Exec(cleanupCtx, `DELETE FROM products WHERE tenant_id=$1`, tenant)
-			_, _ = pool.Exec(cleanupCtx, `DELETE FROM companies WHERE id=$1`, tenant)
+			if _, err := pool.Exec(cleanupCtx, "DELETE FROM user_tenants WHERE tenant_id=$1 AND user_id=$2", tenant, actorID); err != nil {
+				t.Errorf("cleanup owned membership: %v", err)
+			}
+			_, _ = pool.Exec(cleanupCtx, "DELETE FROM companies WHERE id=$1", tenant)
 		}
 	}()
+	// Both fixture companies authorize this owned actor. Tenant isolation
+	// remains exercised by the distinct products and batch keys.
+	for _, tenant := range []string{tenantA, tenantB} {
+		if _, err := pool.Exec(ctx, "INSERT INTO user_tenants(user_id,tenant_id,active) VALUES ($1,$2,true)", actorID, tenant); err != nil {
+			t.Fatal(err)
+		}
+	}
 	skuA := fmt.Sprintf("OPENING-A-%d", now)
 	skuB := fmt.Sprintf("OPENING-B-%d", now)
 	for _, fixture := range []struct{ tenant, sku string }{
