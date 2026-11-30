@@ -584,7 +584,7 @@ export default function PDVPage() {
   }
 
   async function closeCash() {
-    if (!cashSessionId || cashRecoveryInFlight.current || cashMutationInFlight.current || !navigator.onLine) return
+    if (!cashSessionId || cashRecoveryInFlight.current || cashMutationInFlight.current) return
     setError('')
 
     const legacyPending = getLegacyQueueCount()
@@ -614,6 +614,10 @@ export default function PDVPage() {
       return
     }
 
+    if (!navigator.onLine) {
+      setError('Não é possível fechar o caixa sem conexão com o servidor.')
+      return
+    }
     cashMutationInFlight.current = true
     setCashMutating(true)
     try {
@@ -2017,7 +2021,7 @@ export default function PDVPage() {
             </div>
           </div>
           <div className="mt-5 flex justify-end border-t border-slate-100 pt-5">
-            <button type="button" disabled={!online || cashRecovery === 'checking' || cashMutating} onClick={() => void closeCash()}
+            <button type="button" disabled={cashRecovery === 'checking' || cashMutating} onClick={() => void closeCash()}
               className="rounded-lg border border-slate-400 bg-white px-5 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-100">
               Fechar caixa
             </button>
