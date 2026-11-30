@@ -2,7 +2,7 @@ import { APIError, apiJson, errorMessage } from './api'
 import { scopedStorageKey } from './auth'
 
 type QueueState = 'pending' | 'attention'
-export type AttentionReason = 'expired' | 'request_rejected' | 'legacy_migration' | 'retention_expired' | 'retention_unknown'
+export type AttentionReason = 'expired' | 'request_rejected' | 'legacy_migration' | 'retention_expired' | 'retention_unknown' | 'price_changed'
 
 export type QueuedRequest = {
   id: string
@@ -236,10 +236,19 @@ export function enqueueRequest(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'in
   return id
 }
 
+export function isPriceChanged(error: unknown): boolean {
+  if (!(error instanceof APIError) || error.status !== 409 || !error.bodyText) return false
+  try {
+    return JSON.parse(error.bodyText)?.code === 'price_changed'
+  } catch {
+    return false
+  }
+}
+
 export function retryQueueItem(id: string): boolean {
   const queue = loadQueue()
   const item = queue.find((candidate) => candidate.id === id)
-  if (!item || item.state !== 'attention' || retentionBlock(item, Date.now())) return false
+  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || retentionBlock(item, Date.now())) return false
 
   item.state = 'pending'
   item.createdAt = Date.now()
@@ -281,7 +290,7 @@ export function rebindQueueItemToCashSession(id: string, cashSessionId: string):
 
   const queue = loadQueue()
   const item = queue.find((candidate) => candidate.id === id)
-  if (!item || item.state !== 'attention' || !item.path.includes('/api/v1/sales') || retentionBlock(item, Date.now())) return false
+  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || !item.path.includes('/api/v1/sales') || retentionBlock(item, Date.now())) return false
   if (!item.body || typeof item.body !== 'object') return false
 
   const body = item.body as Record<string, unknown>
@@ -375,7 +384,7 @@ export async function flushQueue(): Promise<FlushResult> {
         const failed = current.find((x) => x.id === item.id)
         if (failed && !retentionBlock(failed, Date.now())) {
           failed.state = 'attention'
-          failed.attentionReason = 'request_rejected'
+          failed.attentionReason = isPriceChanged(e) ? 'price_changed' : 'request_rejected'
           failed.lastError = msg
           failed.lastAttemptAt = Date.now()
           saveQueue(current)

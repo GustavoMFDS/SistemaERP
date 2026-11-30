@@ -46,10 +46,11 @@ type SaleCreateRequest struct {
 }
 
 type SaleItemRequest struct {
-	ProductID     string            `json:"product_id" validate:"required"`
-	Qty           platform.Quantity `json:"qty" validate:"required,gt=0"`
-	UnitPrice     *platform.Money   `json:"unit_price,omitempty" validate:"omitempty,gt=0"` // Deprecated: ignored for calculation.
-	DiscountValue platform.Money    `json:"discount_value" validate:"min=0"`
+	ProductID         string            `json:"product_id" validate:"required"`
+	Qty               platform.Quantity `json:"qty" validate:"required,gt=0"`
+	UnitPrice         *platform.Money   `json:"unit_price,omitempty" validate:"omitempty,gt=0"` // Deprecated: ignored for calculation.
+	DiscountValue     platform.Money    `json:"discount_value" validate:"min=0"`
+	ExpectedUnitPrice *platform.Money   `json:"expected_unit_price,omitempty" validate:"omitempty,gt=0"` // Assertion only; the catalog remains authoritative.
 }
 
 type SalePaymentRequest struct {
@@ -192,6 +193,9 @@ func (s *SalesService) CreateAndFinalize(ctx context.Context, tenantID string, a
 			default:
 				return "", 0, false, err
 			}
+		}
+		if it.ExpectedUnitPrice != nil && *it.ExpectedUnitPrice != p.EffectiveSalePrice() {
+			return "", 0, false, common.ErrPriceChanged
 		}
 		computedItems = append(computedItems, sales.SaleItem{
 			ProductID:            it.ProductID,
@@ -408,9 +412,10 @@ func normalizeOptionalSalePayment(value *string) *string {
 
 func saleRequestHash(req SaleCreateRequest) (string, error) {
 	type item struct {
-		ProductID     string            `json:"product_id"`
-		Qty           platform.Quantity `json:"qty"`
-		DiscountValue platform.Money    `json:"discount_value"`
+		ProductID         string            `json:"product_id"`
+		Qty               platform.Quantity `json:"qty"`
+		DiscountValue     platform.Money    `json:"discount_value"`
+		ExpectedUnitPrice *platform.Money   `json:"expected_unit_price,omitempty"`
 	}
 	type payment struct {
 		Method            string          `json:"method"`
@@ -435,7 +440,7 @@ func saleRequestHash(req SaleCreateRequest) (string, error) {
 		Payments:      make([]payment, 0, len(req.Payments)),
 	}
 	for _, it := range req.Items {
-		payload.Items = append(payload.Items, item{ProductID: it.ProductID, Qty: it.Qty, DiscountValue: it.DiscountValue})
+		payload.Items = append(payload.Items, item{ProductID: it.ProductID, Qty: it.Qty, DiscountValue: it.DiscountValue, ExpectedUnitPrice: it.ExpectedUnitPrice})
 	}
 	for _, p := range req.Payments {
 		payload.Payments = append(payload.Payments, payment(p))
