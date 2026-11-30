@@ -29,6 +29,19 @@ func configureLocalRedisStartupDialer(opts *redis.Options) {
 	opts.Dialer = dialer.DialContext
 }
 
+// configureLocalGarnetTransport is called only by the installed Windows
+// production startup path. Limit the local TLS transport, not callers.
+// Multiple simultaneous connections reproduced a persistent Garnet stall
+// in the native 16-worker contract; one connection passed with the same
+// deadlines, authentication and durable AOF settings.
+func configureLocalGarnetTransport(opts *redis.Options) {
+	if opts == nil || opts.TLSConfig == nil || !localRedisStartup(opts.Network, opts.Addr) {
+		return
+	}
+	opts.PoolSize = 1
+	opts.MaxActiveConns = 1
+}
+
 // Only fixed categories are logged; no raw errors, addresses, credentials,
 // certificate names or Redis responses enter this diagnostic.
 func redisStartupPingFailureKind(err error) string {

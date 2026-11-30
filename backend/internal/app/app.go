@@ -120,6 +120,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			// subsequent operations. Keep existing TLS/auth configuration.
 			opts.ContextTimeoutEnabled = true
 			configureLocalRedisStartupDialer(opts)
+			configureLocalGarnetTransport(opts)
 		}
 		rdb = redis.NewClient(opts)
 		if cfg.OTelEnabled {

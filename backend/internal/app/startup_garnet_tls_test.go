@@ -96,3 +96,34 @@ func TestGarnetStartupDialerPreservesExplicitPolicy(t *testing.T) {
 		t.Fatal("non-TLS default was replaced")
 	}
 }
+
+func TestLocalGarnetTransportScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, addr, network string
+		tls, bounded bool
+	}{
+		{"local TLS", "localhost:64325", "tcp", true, true},
+		{"IPv4 TLS", "127.0.0.1:64325", "tcp4", true, true},
+		{"IPv6 TLS", "[::1]:64325", "tcp6", true, true},
+		{"remote TLS", "cache.example.invalid:6379", "tcp", true, false},
+		{"local plaintext", "localhost:6379", "tcp", false, false},
+		{"non-TCP", "localhost:6379", "unix", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := &redis.Options{Addr: tc.addr, Network: tc.network, PoolSize: 8, MaxActiveConns: 12, Username: "synthetic", Password: "synthetic", MaxRetries: -1, ContextTimeoutEnabled: true, ReadTimeout: time.Second}
+			if tc.tls {
+				opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+			}
+			originalTLS := opts.TLSConfig
+			configureLocalGarnetTransport(opts)
+			wantPool, wantActive := 8, 12
+			if tc.bounded {
+				wantPool, wantActive = 1, 1
+			}
+			if opts.PoolSize != wantPool || opts.MaxActiveConns != wantActive || opts.TLSConfig != originalTLS || opts.Username != "synthetic" || opts.Password != "synthetic" || opts.MaxRetries != -1 || !opts.ContextTimeoutEnabled || opts.ReadTimeout != time.Second {
+				t.Fatal("unexpected local transport policy or unrelated option change")
+			}
+		})
+	}
+	configureLocalGarnetTransport(nil)
+}
