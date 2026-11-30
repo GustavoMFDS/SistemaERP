@@ -86,7 +86,7 @@ func TestFiscalGenerationCommitsInvoiceXMLAndAuditTogether(t *testing.T) {
 	if _, err := pool.Exec(ctx, "INSERT INTO user_tenants(user_id,tenant_id,active) VALUES ($1,$2,true)", actor, tenant); err != nil {
 		t.Fatal(err)
 	}
-	insert(&product, "INSERT INTO products(tenant_id,sku,name,unit,cost_price,price_cash) VALUES ($1,$2,'Fiscal CI','un',6,10) RETURNING id::text", tenant, uuid.NewString())
+	insert(&product, "INSERT INTO products(tenant_id,sku,name,unit,cost_price,price_cash,ncm) VALUES ($1,$2,'Fiscal CI','un',6,10,'22021000') RETURNING id::text", tenant, uuid.NewString())
 	insert(&register, "INSERT INTO cash_registers(tenant_id,name,active) VALUES ($1,$2,true) RETURNING id::text", tenant, uuid.NewString())
 	insert(&session, "INSERT INTO cash_sessions(tenant_id,cash_register_id,opened_by_user_id,opening_amount,status) VALUES ($1,$2,$3,0,'open') RETURNING id::text", tenant, register, actor)
 	insert(&sale, "INSERT INTO sales(tenant_id,cash_session_id,status,subtotal,discount_value,total,profit_estimated,created_by_user_id) VALUES ($1,$2,'finalized',10,0,10,4,$3) RETURNING id::text", tenant, session, actor)
