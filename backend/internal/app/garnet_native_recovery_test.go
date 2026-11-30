@@ -18,6 +18,41 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+type nativeLimiterDiagnostic struct {
+	enabled atomic.Bool
+	mu      sync.Mutex
+	counts  map[string]int
+}
+
+func (h *nativeLimiterDiagnostic) DialHook(next redis.DialHook) redis.DialHook {
+	return next
+}
+
+func (h *nativeLimiterDiagnostic) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return next
+}
+
+func (h *nativeLimiterDiagnostic) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		err := next(ctx, cmd)
+		if h.enabled.Load() && cmd.Name() == "eval" {
+			label := "success"
+			if err != nil {
+				label = redisStartupPingFailureKind(err)
+				switch label {
+				case "deadline", "canceled", "certificate-validation", "redis-response", "tls-protocol", "transport-transient":
+				default:
+					label = "other"
+				}
+			}
+			h.mu.Lock()
+			h.counts[label]++
+			h.mu.Unlock()
+		}
+		return err
+	}
+}
+
 // TestGarnetNativeSecurityRecovery is driven twice by the disposable Windows
 // AOF smoke, with a hard process stop between phases. It uses the production
 // TLS configuration, token store and rate limiter rather than raw Redis alone.
@@ -49,6 +84,8 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 	options.ContextTimeoutEnabled = true
 	configureLocalRedisStartupDialer(options)
 	client := redis.NewClient(options)
+	diagnostic := &nativeLimiterDiagnostic{counts: make(map[string]int)}
+	client.AddHook(diagnostic)
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -109,6 +146,8 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 			t.Fatalf("16-worker refresh contract: consumed=%d failures=%d", consumed.Load(), failures.Load())
 		}
 		consume(parallelToken, user, false)
+		diagnostic.enabled.Store(true)
+		started := time.Now()
 		for range workers {
 			wg.Add(1)
 			go func() {
@@ -130,6 +169,8 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+		diagnostic.enabled.Store(false)
+		t.Logf("native limiter diagnostic: elapsed-ms=%d success=%d deadline=%d canceled=%d certificate=%d redis-response=%d tls=%d transport=%d other=%d", time.Since(started).Milliseconds(), diagnostic.counts["success"], diagnostic.counts["deadline"], diagnostic.counts["canceled"], diagnostic.counts["certificate-validation"], diagnostic.counts["redis-response"], diagnostic.counts["tls-protocol"], diagnostic.counts["transport-transient"], diagnostic.counts["other"])
 		if failures.Load() != 0 || allowed.Load() != concurrentLimit {
 			t.Fatalf("16-worker limiter contract: allowed=%d failures=%d deadline=%d canceled=%d other=%d", allowed.Load(), failures.Load(), deadline.Load(), canceled.Load(), other.Load())
 		}
