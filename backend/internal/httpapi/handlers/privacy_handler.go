@@ -101,12 +101,11 @@ func (h *PrivacyHandler) ExportSubject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	data, err := h.svc.ExportSubjectData(r.Context(), au.TenantID, id)
+	data, err := h.svc.ExportSubjectData(r.Context(), au.TenantID, id, privacyMutationContext(r, au.UserID))
 	if err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.subject.export", "data_subject_request", id, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"request_id": id, "data": data})
 }
 

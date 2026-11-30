@@ -42,7 +42,7 @@ func TestExportAndAnonymizeUseStoredRequestSubject(t *testing.T) {
 	repo := &fakePrivacyRepo{request: privacy.DataSubjectRequest{ID: "22222222-2222-2222-2222-222222222222", TenantID: "tenant-1", SubjectType: "customer", SubjectID: &subjectID}}
 	svc := NewService(repo)
 
-	data, err := svc.ExportSubjectData(context.Background(), "tenant-1", repo.request.ID)
+	data, err := svc.ExportSubjectData(context.Background(), "tenant-1", repo.request.ID, audit.Event{ActorUserID: "actor-1"})
 	if err != nil {
 		t.Fatalf("ExportSubjectData returned error: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestCrossTenantRequestAccessIsDeniedByRepositoryScope(t *testing.T) {
 		request:        privacy.DataSubjectRequest{ID: "22222222-2222-2222-2222-222222222222", TenantID: "tenant-1", SubjectType: "customer", SubjectID: &subjectID},
 	}
 	svc := NewService(repo)
-	_, err := svc.ExportSubjectData(context.Background(), "tenant-2", repo.request.ID)
+	_, err := svc.ExportSubjectData(context.Background(), "tenant-2", repo.request.ID, audit.Event{ActorUserID: "actor-1"})
 	if err != common.ErrNotFound {
 		t.Fatalf("expected cross-tenant export to be denied, got %v", err)
 	}
@@ -171,7 +171,7 @@ func (f *fakePrivacyRepo) UpdateRequestStatus(ctx context.Context, tenantID, id,
 	return nil
 }
 
-func (f *fakePrivacyRepo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string) (map[string]any, error) {
+func (f *fakePrivacyRepo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) (map[string]any, error) {
 	f.exportedTenant = tenantID
 	return map[string]any{"subject_type": subjectType, "id": subjectID}, nil
 }

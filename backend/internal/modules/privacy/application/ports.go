@@ -12,7 +12,7 @@ type Repository interface {
 	ListRequests(ctx context.Context, tenantID string, limit, offset int) ([]privacy.DataSubjectRequest, error)
 	GetRequest(ctx context.Context, tenantID, id string) (privacy.DataSubjectRequest, error)
 	UpdateRequestStatus(ctx context.Context, tenantID, id, previousStatus, status string, notes *string, event audit.Event) error
-	ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string) (map[string]any, error)
+	ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) (map[string]any, error)
 	AnonymizeSubject(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) error
 	BlockSubject(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) error
 	RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest) (string, error)

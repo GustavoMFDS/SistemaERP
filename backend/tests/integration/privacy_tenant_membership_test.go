@@ -119,7 +119,22 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		if err != nil || ok != want {
 			t.Fatalf("membership active=%v want=%v err=%v", ok, want, err)
 		}
-		data, err := repo.ExportSubjectData(ctx, tenant, "user", shared)
+		var exportRequest string
+		if err := pool.QueryRow(ctx, "INSERT INTO data_subject_requests(tenant_id,subject_type,subject_id,request_type) VALUES ($1,'user',$2,'export') RETURNING id::text", tenant, shared).Scan(&exportRequest); err != nil {
+			t.Fatal(err)
+		}
+		exportEvent := event(tenant, "privacy.subject.export")
+		exportEvent.ResourceID = exportRequest
+		exportEvent.IP = "invalid-inet-ci"
+		if data, err := repo.ExportSubjectData(ctx, tenant, "user", shared, exportEvent); err == nil || data != nil {
+			t.Fatal("export released data despite failed audit")
+		}
+		exportEvent.IP = ""
+		data, err := repo.ExportSubjectData(ctx, tenant, "user", shared, exportEvent)
+		var committed int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND action='privacy.subject.export'", tenant, exportRequest).Scan(&committed); err != nil || committed != 1 {
+			t.Fatal("export audit not committed exactly once")
+		}
 		if err != nil || data["active"] != want {
 			t.Fatalf("scoped export active: %v", err)
 		}

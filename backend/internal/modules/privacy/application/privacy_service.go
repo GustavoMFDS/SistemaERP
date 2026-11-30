@@ -76,7 +76,7 @@ func (s *Service) UpdateRequestStatus(ctx context.Context, tenantID, id string, 
 	return s.repo.UpdateRequestStatus(ctx, tenantID, id, current.Status, req.Status, req.Notes, event)
 }
 
-func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID string) (map[string]any, error) {
+func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID string, event audit.Event) (map[string]any, error) {
 	req, err := s.repo.GetRequest(ctx, tenantID, requestID)
 	if err != nil {
 		return nil, err
@@ -84,7 +84,7 @@ func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID str
 	if req.SubjectID == nil || strings.TrimSpace(*req.SubjectID) == "" {
 		return nil, common.ErrValidation
 	}
-	return s.repo.ExportSubjectData(ctx, tenantID, req.SubjectType, *req.SubjectID)
+	return s.repo.ExportSubjectData(ctx, tenantID, req.SubjectType, *req.SubjectID, requestMutationEvent(event, tenantID, requestID, "privacy.subject.export"))
 }
 
 func (s *Service) AnonymizeSubject(ctx context.Context, tenantID, requestID string, event audit.Event) error {
