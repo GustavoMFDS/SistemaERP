@@ -2144,6 +2144,8 @@ jobs:
 
       - name: Verify v55 business tenant roots, atomic refusal and rollback
         run: bash scripts/ci-business-tenant-roots-v55.sh
+      - name: Verify v56 business actor memberships and historical semantics
+        run: bash scripts/ci-business-actor-memberships-v56.sh
       - name: Run tagged integration tests twice against the same disposable database
         working-directory: backend
         env:

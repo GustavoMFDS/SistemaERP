@@ -32,3 +32,7 @@ The separate hosted CI probe creates a fresh schema-54 database without demo see
 ## Business tenant roots v55 candidate
 
 Nine non-null business roots gain validated RESTRICT foreign keys in a single transaction; four non-indexed tenant columns gain indexes. No audit root or actor FK is added. Existing inconsistent data causes atomic refusal; no automatic repair. Hosted CI checks refusal on a synthetic historical orphan, all nine direct insert/update/delete contracts, rollback/reapply and unchanged fixture fingerprints. Production restored-data preflight and operational release validation remain separate.
+
+## Business authorship v56 candidate
+
+Restore ten historical business actor membership FKs: required cash opener and sale author RESTRICT; eight nullable relationships SET NULL (actor column only) on explicit membership deletion. Inactivation preserves attribution and does not itself authorize new actions; application access checks remain mandatory. This restores the historical distinction rather than forcing a universal delete policy. Audit logs retain their separate global/stale-token semantics. Tests require atomic refusal, foreign-member update rejection in every relationship, inactive membership preservation, required deletion refusal, nullable unlink without tenant loss, audit exception and rollback/reapply. No production data repair or implicit grants.
