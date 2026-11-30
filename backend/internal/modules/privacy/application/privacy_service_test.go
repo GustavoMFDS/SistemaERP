@@ -17,7 +17,7 @@ func TestCreateRequestValidatesAndUsesTenantContext(t *testing.T) {
 		SubjectType: "customer",
 		SubjectID:   &subjectID,
 		RequestType: "export",
-	})
+	}, audit.Event{ActorUserID: "actor-1"})
 	if err != nil {
 		t.Fatalf("CreateRequest returned error: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestCreateRequestRejectsInvalidInput(t *testing.T) {
 	_, err := svc.CreateRequest(context.Background(), "tenant-1", "actor-1", "req-1", CreateRequest{
 		SubjectType: "customer",
 		RequestType: "export",
-	})
+	}, audit.Event{ActorUserID: "actor-1"})
 	if err != common.ErrValidation {
 		t.Fatalf("expected validation error, got %v", err)
 	}
@@ -42,7 +42,7 @@ func TestExportAndAnonymizeUseStoredRequestSubject(t *testing.T) {
 	repo := &fakePrivacyRepo{request: privacy.DataSubjectRequest{ID: "22222222-2222-2222-2222-222222222222", TenantID: "tenant-1", SubjectType: "customer", SubjectID: &subjectID}}
 	svc := NewService(repo)
 
-	data, err := svc.ExportSubjectData(context.Background(), "tenant-1", repo.request.ID)
+	data, err := svc.ExportSubjectData(context.Background(), "tenant-1", repo.request.ID, audit.Event{ActorUserID: "actor-1"})
 	if err != nil {
 		t.Fatalf("ExportSubjectData returned error: %v", err)
 	}
@@ -68,14 +68,14 @@ func TestConsentLifecycle(t *testing.T) {
 		Purpose:            "marketing",
 		ConsentTextVersion: "v1",
 		Source:             "web",
-	})
+	}, audit.Event{ActorUserID: "actor-1"})
 	if err != nil {
 		t.Fatalf("RecordConsent returned error: %v", err)
 	}
 	if id == "" || repo.consentTenant != "tenant-1" {
 		t.Fatalf("expected tenant-scoped consent, id=%q tenant=%q", id, repo.consentTenant)
 	}
-	if err := svc.RevokeConsent(context.Background(), "tenant-1", "22222222-2222-2222-2222-222222222222"); err != nil {
+	if err := svc.RevokeConsent(context.Background(), "tenant-1", "22222222-2222-2222-2222-222222222222", audit.Event{ActorUserID: "actor-1"}); err != nil {
 		t.Fatalf("RevokeConsent returned error: %v", err)
 	}
 	if !repo.revoked {
@@ -135,7 +135,7 @@ func TestCrossTenantRequestAccessIsDeniedByRepositoryScope(t *testing.T) {
 		request:        privacy.DataSubjectRequest{ID: "22222222-2222-2222-2222-222222222222", TenantID: "tenant-1", SubjectType: "customer", SubjectID: &subjectID},
 	}
 	svc := NewService(repo)
-	_, err := svc.ExportSubjectData(context.Background(), "tenant-2", repo.request.ID)
+	_, err := svc.ExportSubjectData(context.Background(), "tenant-2", repo.request.ID, audit.Event{ActorUserID: "actor-1"})
 	if err != common.ErrNotFound {
 		t.Fatalf("expected cross-tenant export to be denied, got %v", err)
 	}
@@ -151,7 +151,7 @@ type fakePrivacyRepo struct {
 	request        privacy.DataSubjectRequest
 }
 
-func (f *fakePrivacyRepo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest) (string, error) {
+func (f *fakePrivacyRepo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest, event audit.Event) (string, error) {
 	f.createdTenant = tenantID
 	return "22222222-2222-2222-2222-222222222222", nil
 }
@@ -171,7 +171,7 @@ func (f *fakePrivacyRepo) UpdateRequestStatus(ctx context.Context, tenantID, id,
 	return nil
 }
 
-func (f *fakePrivacyRepo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string) (map[string]any, error) {
+func (f *fakePrivacyRepo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) (map[string]any, error) {
 	f.exportedTenant = tenantID
 	return map[string]any{"subject_type": subjectType, "id": subjectID}, nil
 }
@@ -185,7 +185,7 @@ func (f *fakePrivacyRepo) BlockSubject(ctx context.Context, tenantID, subjectTyp
 	return nil
 }
 
-func (f *fakePrivacyRepo) RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest) (string, error) {
+func (f *fakePrivacyRepo) RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest, event audit.Event) (string, error) {
 	f.consentTenant = tenantID
 	return "22222222-2222-2222-2222-222222222222", nil
 }
@@ -194,7 +194,7 @@ func (f *fakePrivacyRepo) ListConsents(ctx context.Context, tenantID string, lim
 	return []privacy.ConsentRecord{{ID: "22222222-2222-2222-2222-222222222222", TenantID: tenantID}}, nil
 }
 
-func (f *fakePrivacyRepo) RevokeConsent(ctx context.Context, tenantID, id string) error {
+func (f *fakePrivacyRepo) RevokeConsent(ctx context.Context, tenantID, id string, event audit.Event) error {
 	f.revoked = true
 	return nil
 }

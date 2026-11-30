@@ -14,6 +14,7 @@ import (
 	"github.com/example/sistemaemgo/internal/modules/audit"
 	authinfra "github.com/example/sistemaemgo/internal/modules/auth/infrastructure"
 	"github.com/example/sistemaemgo/internal/modules/common"
+	privacyapp "github.com/example/sistemaemgo/internal/modules/privacy/application"
 	privacyinfra "github.com/example/sistemaemgo/internal/modules/privacy/infrastructure"
 	salesapp "github.com/example/sistemaemgo/internal/modules/sales/application"
 	salesinfra "github.com/example/sistemaemgo/internal/modules/sales/infrastructure"
@@ -43,7 +44,7 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
 		for _, id := range tenants {
-			for _, q := range []string{"DELETE FROM audit_logs WHERE tenant_id=$1", "DELETE FROM data_subject_requests WHERE tenant_id=$1", "DELETE FROM cash_session_reconciliations WHERE tenant_id=$1", "DELETE FROM cash_sessions WHERE tenant_id=$1", "DELETE FROM cash_registers WHERE tenant_id=$1"} {
+			for _, q := range []string{"DELETE FROM audit_logs WHERE tenant_id=$1", "DELETE FROM data_subject_requests WHERE tenant_id=$1", "DELETE FROM consent_records WHERE tenant_id=$1", "DELETE FROM cash_session_reconciliations WHERE tenant_id=$1", "DELETE FROM cash_sessions WHERE tenant_id=$1", "DELETE FROM cash_registers WHERE tenant_id=$1"} {
 				if _, err := pool.Exec(cleanup, q, id); err != nil {
 					t.Errorf("cleanup privacy audit fixture: %v", err)
 				}
@@ -104,6 +105,71 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 	event := func(tenant, action string) audit.Event {
 		return audit.Event{TenantID: tenant, ActorUserID: admin, Action: action,
 			ResourceType: "data_subject_request", ResourceID: uuid.NewString(), Outcome: "success"}
+	}
+	// Consent mutations and required audit must commit together.
+	svc := privacyapp.NewService(repo)
+	consent := privacyapp.ConsentCreateRequest{SubjectType: "user", SubjectID: &shared, Purpose: "Synthetic CI", ConsentTextVersion: "v1", Source: "ci"}
+	badAudit := audit.Event{ActorUserID: admin, IP: "invalid-inet-ci"}
+	if id, err := svc.RecordConsent(ctx, a, "consent-ci", consent, badAudit); err == nil || id != "" {
+		t.Fatal("consent created despite failed audit")
+	}
+	var consentCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM consent_records WHERE tenant_id=$1", a).Scan(&consentCount); err != nil || consentCount != 0 {
+		t.Fatal("consent creation not rolled back")
+	}
+	goodAudit := audit.Event{ActorUserID: admin}
+	createRequest := privacyapp.CreateRequest{SubjectType: "user", SubjectID: &shared, RequestType: "export"}
+	if id, err := svc.CreateRequest(ctx, a, admin, "request-ci", createRequest, badAudit); err == nil || id != "" {
+		t.Fatal("request committed without audit")
+	}
+	var requestCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM data_subject_requests WHERE tenant_id=$1", a).Scan(&requestCount); err != nil || requestCount != 0 {
+		t.Fatal("request not rolled back")
+	}
+	if _, err := svc.CreateRequest(ctx, c, admin, "request-ci", createRequest, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("unrelated tenant request: %v", err)
+	}
+	if _, err := svc.CreateRequest(ctx, a, shared, "request-ci", createRequest, goodAudit); !errors.Is(err, common.ErrValidation) {
+		t.Fatalf("mismatched audit identity: %v", err)
+	}
+	createdRequest, err := svc.CreateRequest(ctx, a, admin, "request-ci", createRequest, goodAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requestAudits int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND actor_user_id=$3 AND action='privacy.request.create'", a, createdRequest, admin).Scan(&requestAudits); err != nil || requestAudits != 1 {
+		t.Fatal("request audit missing or duplicated")
+	}
+	email := "unlinked@example.invalid"
+	if _, err := svc.CreateRequest(ctx, b, admin, "request-ci-email", privacyapp.CreateRequest{SubjectType: "customer", RequesterEmail: &email, RequestType: "export"}, goodAudit); err != nil {
+		t.Fatalf("unlinked email request: %v", err)
+	}
+	if _, err := svc.RecordConsent(ctx, c, "consent-ci", consent, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("unrelated tenant consent: %v", err)
+	}
+	consentID, err := svc.RecordConsent(ctx, a, "consent-ci", consent, goodAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RevokeConsent(ctx, a, consentID, badAudit); err == nil {
+		t.Fatal("consent revoked despite failed audit")
+	}
+	var revoked bool
+	if err := pool.QueryRow(ctx, "SELECT withdrawn_at IS NOT NULL FROM consent_records WHERE tenant_id=$1 AND id=$2", a, consentID).Scan(&revoked); err != nil || revoked {
+		t.Fatal("consent revocation not rolled back")
+	}
+	if err := svc.RevokeConsent(ctx, b, consentID, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("cross-tenant consent revoke: %v", err)
+	}
+	if err := svc.RevokeConsent(ctx, a, consentID, goodAudit); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT withdrawn_at IS NOT NULL FROM consent_records WHERE tenant_id=$1 AND id=$2", a, consentID).Scan(&revoked); err != nil || !revoked {
+		t.Fatal("authorized consent revocation did not commit")
+	}
+	var creates, revokes int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FILTER (WHERE action='privacy.consent.create'), count(*) FILTER (WHERE action='privacy.consent.revoke') FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND actor_user_id=$3", a, consentID, admin).Scan(&creates, &revokes); err != nil || creates != 1 || revokes != 1 {
+		t.Fatalf("consent audit counts create=%d revoke=%d err=%v", creates, revokes, err)
 	}
 	// The fixture owns its tenants. Cash opening must serialize with
 	// privacy and team deactivation, including an already in-flight opening.
@@ -179,7 +245,22 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		if err != nil || ok != want {
 			t.Fatalf("membership active=%v want=%v err=%v", ok, want, err)
 		}
-		data, err := repo.ExportSubjectData(ctx, tenant, "user", shared)
+		var exportRequest string
+		if err := pool.QueryRow(ctx, "INSERT INTO data_subject_requests(tenant_id,subject_type,subject_id,request_type) VALUES ($1,'user',$2,'export') RETURNING id::text", tenant, shared).Scan(&exportRequest); err != nil {
+			t.Fatal(err)
+		}
+		exportEvent := event(tenant, "privacy.subject.export")
+		exportEvent.ResourceID = exportRequest
+		exportEvent.IP = "invalid-inet-ci"
+		if data, err := repo.ExportSubjectData(ctx, tenant, "user", shared, exportEvent); err == nil || data != nil {
+			t.Fatal("export released data despite failed audit")
+		}
+		exportEvent.IP = ""
+		data, err := repo.ExportSubjectData(ctx, tenant, "user", shared, exportEvent)
+		var committed int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND action='privacy.subject.export'", tenant, exportRequest).Scan(&committed); err != nil || committed != 1 {
+			t.Fatal("export audit not committed exactly once")
+		}
 		if err != nil || data["active"] != want {
 			t.Fatalf("scoped export active: %v", err)
 		}

@@ -36,12 +36,11 @@ func (h *PrivacyHandler) CreateRequest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
-	id, err := h.svc.CreateRequest(r.Context(), au.TenantID, au.UserID, middleware.GetRequestID(r.Context()), req)
+	id, err := h.svc.CreateRequest(r.Context(), au.TenantID, au.UserID, middleware.GetRequestID(r.Context()), req, privacyMutationContext(r, au.UserID))
 	if err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.request.create", "data_subject_request", id, "success", nil)
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
@@ -101,12 +100,11 @@ func (h *PrivacyHandler) ExportSubject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	data, err := h.svc.ExportSubjectData(r.Context(), au.TenantID, id)
+	data, err := h.svc.ExportSubjectData(r.Context(), au.TenantID, id, privacyMutationContext(r, au.UserID))
 	if err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.subject.export", "data_subject_request", id, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"request_id": id, "data": data})
 }
 
@@ -133,12 +131,11 @@ func (h *PrivacyHandler) RecordConsent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
-	id, err := h.svc.RecordConsent(r.Context(), au.TenantID, middleware.GetRequestID(r.Context()), req)
+	id, err := h.svc.RecordConsent(r.Context(), au.TenantID, middleware.GetRequestID(r.Context()), req, privacyMutationContext(r, au.UserID))
 	if err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.consent.create", "consent_record", id, "success", map[string]any{"purpose": req.Purpose})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
@@ -165,11 +162,10 @@ func (h *PrivacyHandler) RevokeConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if err := h.svc.RevokeConsent(r.Context(), au.TenantID, id); err != nil {
+	if err := h.svc.RevokeConsent(r.Context(), au.TenantID, id, privacyMutationContext(r, au.UserID)); err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.consent.revoke", "consent_record", id, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "revoked"})
 }
 
@@ -190,22 +186,6 @@ func (h *PrivacyHandler) subjectAction(w http.ResponseWriter, r *http.Request, f
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "processed"})
-}
-
-func (h *PrivacyHandler) record(r *http.Request, tenantID, actorID, action, resourceType, resourceID, outcome string, metadata map[string]any) {
-	requestID, ip, userAgent := audit.RequestContext(r)
-	h.audit.Record(r.Context(), audit.Event{
-		TenantID:     tenantID,
-		ActorUserID:  actorID,
-		Action:       action,
-		ResourceType: resourceType,
-		ResourceID:   resourceID,
-		Outcome:      outcome,
-		Metadata:     metadata,
-		RequestID:    requestID,
-		IP:           ip,
-		UserAgent:    userAgent,
-	})
 }
 
 func writePrivacyError(w http.ResponseWriter, r *http.Request, err error) {

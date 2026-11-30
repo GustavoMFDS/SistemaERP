@@ -20,9 +20,43 @@ func NewRepo(dbpool *pgxpool.Pool) *Repo {
 	return &Repo{db: dbpool}
 }
 
-func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req privacyapp.CreateRequest) (string, error) {
+func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req privacyapp.CreateRequest, event audit.Event) (string, error) {
+	if event.ActorUserID != actorUserID || actorUserID == "" || event.TenantID != tenantID ||
+		event.ResourceType != "data_subject_request" || event.ResourceID != "" ||
+		event.Action != "privacy.request.create" || event.Outcome != "success" {
+		return "", common.ErrValidation
+	}
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, actorUserID).Scan(&allowed); err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", common.ErrForbidden
+	}
+	if req.SubjectID != nil {
+		var scoped bool
+		switch req.SubjectType {
+		case "customer":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM customers WHERE tenant_id=$1 AND id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		case "user":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants WHERE tenant_id=$1 AND user_id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		default:
+			return "", common.ErrValidation
+		}
+		if err != nil {
+			return "", err
+		}
+		if !scoped {
+			return "", pgx.ErrNoRows
+		}
+	}
 	var id string
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO data_subject_requests(
 			tenant_id, subject_type, subject_id, requester_email, request_type,
 			notes, created_by_user_id, request_id
@@ -30,7 +64,16 @@ func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, request
 		VALUES ($1,$2,NULLIF($3, '')::uuid,$4,$5,$6,NULLIF($7, '')::uuid,$8)
 		RETURNING id::text
 	`, tenantID, req.SubjectType, strPtr(req.SubjectID), req.RequesterEmail, req.RequestType, req.Notes, actorUserID, requestID).Scan(&id)
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	event.ResourceID = id
+	event.RequestID = requestID
+	event.Metadata = nil
+	if err := r.commitMutation(ctx, tx, tenantID, "privacy.request.create", event); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (r *Repo) ListRequests(ctx context.Context, tenantID string, limit, offset int) ([]privacy.DataSubjectRequest, error) {
@@ -116,15 +159,52 @@ func (r *Repo) commitMutation(ctx context.Context, tx pgx.Tx, tenantID, action s
 	return tx.Commit(ctx)
 }
 
-func (r *Repo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string) (map[string]any, error) {
+func (r *Repo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) (map[string]any, error) {
+	if event.TenantID != tenantID || event.Action != "privacy.subject.export" ||
+		event.ActorUserID == "" || event.ResourceType != "data_subject_request" ||
+		event.ResourceID == "" || event.Outcome != "success" {
+		return nil, common.ErrValidation
+	}
+	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	// Validate the actor and stored request within the same snapshot as the
+	// data and required audit. Never return data if the commit fails.
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, event.ActorUserID).Scan(&allowed); err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, common.ErrForbidden
+	}
+	var requestMatches bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM data_subject_requests WHERE tenant_id=$1 AND id=$2 AND subject_type=$3 AND subject_id=$4)", tenantID, event.ResourceID, subjectType, subjectID).Scan(&requestMatches); err != nil {
+		return nil, err
+	}
+	if !requestMatches {
+		return nil, pgx.ErrNoRows
+	}
+	var data map[string]any
 	switch subjectType {
 	case "customer":
-		return r.exportCustomer(ctx, tenantID, subjectID)
+		data, err = r.exportCustomer(ctx, tx, tenantID, subjectID)
 	case "user":
-		return r.exportUser(ctx, tenantID, subjectID)
+		data, err = r.exportUser(ctx, tx, tenantID, subjectID)
 	default:
 		return nil, fmt.Errorf("unsupported subject type")
 	}
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.New(r.db, nil).RecordTx(ctx, tx, event); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func (r *Repo) AnonymizeSubject(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) error {
@@ -241,16 +321,66 @@ func (r *Repo) mutateUserSubject(ctx context.Context, tenantID, subjectID string
 	return r.commitMutation(ctx, tx, tenantID, action, event)
 }
 
-func (r *Repo) RecordConsent(ctx context.Context, tenantID, requestID string, req privacyapp.ConsentCreateRequest) (string, error) {
+func (r *Repo) RecordConsent(ctx context.Context, tenantID, requestID string, req privacyapp.ConsentCreateRequest, event audit.Event) (string, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := validateConsentActor(ctx, tx, tenantID, "privacy.consent.create", "", event); err != nil {
+		return "", err
+	}
+	if req.SubjectID != nil {
+		var scoped bool
+		switch req.SubjectType {
+		case "customer":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM customers WHERE tenant_id=$1 AND id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		case "user":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants WHERE tenant_id=$1 AND user_id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		default:
+			return "", common.ErrValidation
+		}
+		if err != nil {
+			return "", err
+		}
+		if !scoped {
+			return "", pgx.ErrNoRows
+		}
+	}
 	var id string
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO consent_records(
 			tenant_id, subject_type, subject_id, purpose, consent_text_version, source, request_id
 		)
 		VALUES ($1,$2,NULLIF($3, '')::uuid,$4,$5,$6,$7)
 		RETURNING id::text
 	`, tenantID, req.SubjectType, strPtr(req.SubjectID), req.Purpose, req.ConsentTextVersion, req.Source, requestID).Scan(&id)
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	event.ResourceID = id
+	if err := audit.New(r.db, nil).RecordTx(ctx, tx, event); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func validateConsentActor(ctx context.Context, tx pgx.Tx, tenantID, action, id string, event audit.Event) error {
+	if event.TenantID != tenantID || event.Action != action || event.ActorUserID == "" ||
+		event.ResourceType != "consent_record" || event.ResourceID != id || event.Outcome != "success" {
+		return common.ErrValidation
+	}
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, event.ActorUserID).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return common.ErrForbidden
+	}
+	return nil
 }
 
 func (r *Repo) ListConsents(ctx context.Context, tenantID string, limit, offset int) ([]privacy.ConsentRecord, error) {
@@ -278,21 +408,32 @@ func (r *Repo) ListConsents(ctx context.Context, tenantID string, limit, offset 
 	return items, rows.Err()
 }
 
-func (r *Repo) RevokeConsent(ctx context.Context, tenantID, id string) error {
-	tag, err := r.db.Exec(ctx, `UPDATE consent_records SET withdrawn_at=COALESCE(withdrawn_at, now()) WHERE tenant_id=$1 AND id=$2`, tenantID, id)
+func (r *Repo) RevokeConsent(ctx context.Context, tenantID, id string, event audit.Event) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := validateConsentActor(ctx, tx, tenantID, "privacy.consent.revoke", id, event); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE consent_records SET withdrawn_at=COALESCE(withdrawn_at, now()) WHERE tenant_id=$1 AND id=$2`, tenantID, id)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return pgx.ErrNoRows
 	}
-	return nil
+	if err := audit.New(r.db, nil).RecordTx(ctx, tx, event); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
-func (r *Repo) exportCustomer(ctx context.Context, tenantID, subjectID string) (map[string]any, error) {
+func (r *Repo) exportCustomer(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) (map[string]any, error) {
 	var id, name string
 	var document, email, phone *string
-	err := r.db.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		SELECT id::text, name, document, email::text, phone
 		FROM customers
 		WHERE tenant_id=$1 AND id=$2
@@ -307,17 +448,17 @@ func (r *Repo) exportCustomer(ctx context.Context, tenantID, subjectID string) (
 		"document":     document,
 		"email":        email,
 		"phone":        phone,
-		"sales":        r.customerSales(ctx, tenantID, subjectID),
-		"requests":     r.subjectRequests(ctx, tenantID, "customer", subjectID),
-		"consents":     r.subjectConsents(ctx, tenantID, "customer", subjectID),
+		"sales":        r.customerSales(ctx, tx, tenantID, subjectID),
+		"requests":     r.subjectRequests(ctx, tx, tenantID, "customer", subjectID),
+		"consents":     r.subjectConsents(ctx, tx, tenantID, "customer", subjectID),
 	}, nil
 }
 
-func (r *Repo) exportUser(ctx context.Context, tenantID, subjectID string) (map[string]any, error) {
+func (r *Repo) exportUser(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) (map[string]any, error) {
 	var id, email, username, name string
 	var active bool
 	var lastLoginAt *string
-	err := r.db.QueryRow(ctx, `
+	err := tx.QueryRow(ctx, `
 		SELECT u.id::text, COALESCE(u.email::text,''), COALESCE(u.username::text,''), u.name, (u.active AND ut.active),
 		       CASE WHEN NOT EXISTS (SELECT 1 FROM user_tenants other WHERE other.user_id=u.id AND other.tenant_id<>ut.tenant_id)
 		            THEN u.last_login_at::text ELSE NULL END
@@ -336,14 +477,14 @@ func (r *Repo) exportUser(ctx context.Context, tenantID, subjectID string) (map[
 		"name":          name,
 		"active":        active,
 		"last_login_at": lastLoginAt,
-		"requests":      r.subjectRequests(ctx, tenantID, "user", subjectID),
-		"consents":      r.subjectConsents(ctx, tenantID, "user", subjectID),
-		"audit_events":  r.actorAuditEvents(ctx, tenantID, subjectID),
+		"requests":      r.subjectRequests(ctx, tx, tenantID, "user", subjectID),
+		"consents":      r.subjectConsents(ctx, tx, tenantID, "user", subjectID),
+		"audit_events":  r.actorAuditEvents(ctx, tx, tenantID, subjectID),
 	}, nil
 }
 
-func (r *Repo) customerSales(ctx context.Context, tenantID, subjectID string) []map[string]any {
-	rows, err := r.db.Query(ctx, `
+func (r *Repo) customerSales(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) []map[string]any {
+	rows, err := tx.Query(ctx, `
 		SELECT s.id::text, s.status, s.total::text, s.finalized_at::text, i.id::text
 		FROM sales s
 		LEFT JOIN invoices i ON i.sale_id=s.id AND i.tenant_id=s.tenant_id
@@ -367,8 +508,8 @@ func (r *Repo) customerSales(ctx context.Context, tenantID, subjectID string) []
 	return out
 }
 
-func (r *Repo) subjectRequests(ctx context.Context, tenantID, subjectType, subjectID string) []map[string]any {
-	rows, err := r.db.Query(ctx, `
+func (r *Repo) subjectRequests(ctx context.Context, tx pgx.Tx, tenantID, subjectType, subjectID string) []map[string]any {
+	rows, err := tx.Query(ctx, `
 		SELECT id::text, request_type, status, requested_at::text, resolved_at::text
 		FROM data_subject_requests
 		WHERE tenant_id=$1 AND subject_type=$2 AND subject_id=$3
@@ -391,8 +532,8 @@ func (r *Repo) subjectRequests(ctx context.Context, tenantID, subjectType, subje
 	return out
 }
 
-func (r *Repo) subjectConsents(ctx context.Context, tenantID, subjectType, subjectID string) []map[string]any {
-	rows, err := r.db.Query(ctx, `
+func (r *Repo) subjectConsents(ctx context.Context, tx pgx.Tx, tenantID, subjectType, subjectID string) []map[string]any {
+	rows, err := tx.Query(ctx, `
 		SELECT id::text, purpose, consent_text_version, consented_at::text, source, withdrawn_at::text
 		FROM consent_records
 		WHERE tenant_id=$1 AND subject_type=$2 AND subject_id=$3
@@ -415,8 +556,8 @@ func (r *Repo) subjectConsents(ctx context.Context, tenantID, subjectType, subje
 	return out
 }
 
-func (r *Repo) actorAuditEvents(ctx context.Context, tenantID, subjectID string) []map[string]any {
-	rows, err := r.db.Query(ctx, `
+func (r *Repo) actorAuditEvents(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) []map[string]any {
+	rows, err := tx.Query(ctx, `
 		SELECT id::text, action, resource_type, resource_id::text, request_id, created_at::text
 		FROM audit_logs
 		WHERE tenant_id=$1 AND actor_user_id=$2
