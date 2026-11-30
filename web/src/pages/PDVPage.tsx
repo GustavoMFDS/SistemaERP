@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { APP_BRAND_NAME } from '../lib/brand'
+import { saleLineCents, saleTotalCents, quantityMilli } from '../lib/saleAmounts'
 import { buildNonFiscalReceiptHtml, type NonFiscalReceiptLine } from '../lib/nonFiscalReceipt'
 import type { FormEvent } from 'react'
 import { APIError, apiDownload, apiJson, apiOpenPrintable, errorMessage } from '../lib/api'
@@ -15,6 +16,7 @@ import {
   getQueueSummary,
   getQueueSummaryForCashSession,
   markQueueItemAttention,
+  isPriceChanged,
   rebindQueueItemToCashSession,
   retryQueueItem,
   type QueuedRequest,
@@ -326,12 +328,10 @@ export default function PDVPage() {
     return () => { cancelled = true }
   }, [itemProductId, online])
 
-  const computedTotal = useMemo(() => {
-    let t = 0
-    for (const it of items) t += it.unit_price * it.qty - it.discount_value
-    t -= canDiscount ? saleDiscount : 0
-    return Math.max(0, Math.round(t * 100) / 100)
-  }, [items, saleDiscount, canDiscount])
+  const calculatedCents = useMemo(() =>
+    saleTotalCents(items, canDiscount ? saleDiscount : 0),
+  [items, saleDiscount, canDiscount])
+  const computedTotal = (calculatedCents ?? 0) / 100
 
   function refreshPending() {
     const summary = getQueueSummary()
@@ -676,16 +676,22 @@ export default function PDVPage() {
       setError('Informe uma quantidade maior que zero.')
       return
     }
-    const normalizedQty = Math.round(rawQty * 1000) / 1000
-    if (normalizedQty <= 0) {
+    const milli = quantityMilli(rawQty)
+    if (milli === null) {
       setError('Informe uma quantidade válida com até 3 casas decimais.')
+      return
+    }
+    const normalizedQty = milli / 1000
+    const existing = items.find((item) => item.product_id === p.id && item.discount_value === 0)
+    if (existing && quantityMilli((Math.round(existing.qty * 1000) + milli) / 1000) === null) {
+      setError('Quantidade excede o limite permitido.')
       return
     }
     setItems((prev) => {
       const idx = prev.findIndex((item) => item.product_id === p.id && item.discount_value === 0)
       if (idx >= 0) {
         return prev.map((item, i) =>
-          i === idx ? { ...item, qty: item.qty + normalizedQty } : item,
+          i === idx ? { ...item, qty: (Math.round(item.qty * 1000) + milli) / 1000 } : item,
         )
       }
       return [
@@ -741,12 +747,16 @@ export default function PDVPage() {
   }
 
   function updateItemQty(idx: number, qty: number) {
-    const normalized = Math.round(Math.max(0, Number(qty) || 0) * 1000) / 1000
-    if (normalized <= 0) {
+    if (qty === 0) {
       removeItem(idx)
       return
     }
-    setItems((prev) => prev.map((item, i) => (i === idx ? { ...item, qty: normalized } : item)))
+    const milli = quantityMilli(qty)
+    if (milli === null) {
+      setError('Informe uma quantidade válida com até 3 casas decimais.')
+      return
+    }
+    setItems((prev) => prev.map((item, i) => (i === idx ? { ...item, qty: milli / 1000 } : item)))
   }
 
   function removeItem(idx: number) {
@@ -1056,10 +1066,11 @@ export default function PDVPage() {
       cash_session_id: cashSessionId,
       customer_id: null,
       discount_value: canDiscount ? saleDiscount : 0,
-      items: items.map(({ product_id, qty, discount_value }) => ({
+      items: items.map(({ product_id, qty, discount_value, unit_price }) => ({
         product_id,
         qty,
         discount_value,
+        expected_unit_price: unit_price,
       })),
       payments,
     }
@@ -1138,7 +1149,16 @@ export default function PDVPage() {
         ![401, 408, 425, 429].includes(e.status)
 
       if (permanent) {
-        markQueueItemAttention(queuedId, 'request_rejected', msg)
+        const drift = isPriceChanged(e)
+        markQueueItemAttention(queuedId, drift ? 'price_changed' : 'request_rejected', msg)
+        if (drift) {
+          // The exact payment intent is preserved in the queue for review.
+          // Do not leave a ready-to-submit duplicate basket on screen.
+          setItems([])
+          setSaleDiscount(0)
+          setCashReceived('')
+          setConfirmedPaymentFingerprint('')
+        }
         refreshPending()
         setError(msg)
         return
@@ -1532,7 +1552,7 @@ export default function PDVPage() {
                     </td>
                     <td className="px-3 py-2">{it.unit_price.toFixed(2)}</td>
                     <td className="px-3 py-2">
-                      {(it.unit_price * it.qty - it.discount_value).toFixed(2)}
+                      {saleLineCents(it) === null ? '—' : ((saleLineCents(it) ?? 0) / 100).toFixed(2)}
                     </td>
                     <td className="px-3 py-2">
                       <button
@@ -1609,7 +1629,8 @@ export default function PDVPage() {
           <div className="flex flex-col gap-5 rounded-xl bg-slate-50 p-4">
             <div className="text-sm">
               <div className="text-xs text-gray-600">Total</div>
-              <div className="text-4xl font-bold tracking-tight text-slate-900">R$ {computedTotal.toFixed(2)}</div>
+              <div className="text-4xl font-bold tracking-tight text-slate-900">R$ {calculatedCents === null ? '—' : computedTotal.toFixed(2)}</div>
+              {calculatedCents === null ? <p role="alert" className="text-sm text-red-700">Revise quantidades, preços e descontos antes de finalizar.</p> : null}
             </div>
             {canDiscount ? (
               <label className="block">
@@ -1867,8 +1888,8 @@ export default function PDVPage() {
                 <div key={item.id} className="rounded-md border p-2 text-xs">
                   <div className="font-mono">{item.id}</div>
                   <div className="mt-1 text-gray-700">
-                    Motivo: {item.attentionReason === 'expired' ? 'Prazo de sincronização excedido' : item.attentionReason === 'request_rejected' ? 'Servidor pediu revisão' : item.attentionReason === 'legacy_migration' ? 'Venda de versão anterior' : item.attentionReason === 'retention_expired' ? 'Prazo seguro de 28 dias excedido' : item.attentionReason === 'retention_unknown' ? 'Data original não confiável' : 'Conferência necessária'} •{' '}
-                    {item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown'
+                    Motivo: {item.attentionReason === 'expired' ? 'Prazo de sincronização excedido' : item.attentionReason === 'request_rejected' ? 'Servidor pediu revisão' : item.attentionReason === 'legacy_migration' ? 'Venda de versão anterior' : item.attentionReason === 'retention_expired' ? 'Prazo seguro de 28 dias excedido' : item.attentionReason === 'retention_unknown' ? 'Data original não confiável' : item.attentionReason === 'price_changed' ? 'Preço do produto mudou' : 'Conferência necessária'} •{' '}
+                    {item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'
                       ? 'Reenvio e vinculação bloqueados. Confira no servidor antes de descartar ou ajustar manualmente.'
                       : 'Confira o registro antes de tentar novamente.'}
                   </div>
@@ -1876,7 +1897,7 @@ export default function PDVPage() {
                     <button
                       type="button"
                       onClick={() => void retryAttention(item.id)}
-                      disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown'}
+                      disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'}
                       className="rounded-md border px-2 py-1 disabled:opacity-50"
                     >
                       Tentar novamente
@@ -1885,7 +1906,7 @@ export default function PDVPage() {
                       <button
                         type="button"
                         onClick={() => void rebindAttentionToCurrentCash(item.id)}
-                        disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown'}
+                        disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'}
                         className="rounded-md border px-2 py-1 disabled:opacity-50"
                       >
                         Usar caixa atual
