@@ -2171,6 +2171,8 @@ jobs:
             exit 1
           fi
           cat /tmp/esterium-tenant-relations.txt
+      - name: Prove historical tenant preflight detects synthetic findings without changes
+        run: bash scripts/ci-tenant-relational-preflight-v54.sh
       - name: Exercise NFC-e reservation and isolation on a disposable database
         env:
           TEST_DATABASE_URL: postgres://sistemaemgo:sistemaemgo@localhost:5433/sistemaemgo_fiscal_disposable_ci?sslmode=disable
