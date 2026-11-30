@@ -172,6 +172,44 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 		diagnostic.enabled.Store(false)
 		t.Logf("native limiter diagnostic: elapsed-ms=%d success=%d deadline=%d canceled=%d certificate=%d redis-response=%d tls=%d transport=%d other=%d", time.Since(started).Milliseconds(), diagnostic.counts["success"], diagnostic.counts["deadline"], diagnostic.counts["canceled"], diagnostic.counts["certificate-validation"], diagnostic.counts["redis-response"], diagnostic.counts["tls-protocol"], diagnostic.counts["transport-transient"], diagnostic.counts["other"])
 		if failures.Load() != 0 || allowed.Load() != concurrentLimit {
+			// Diagnostic only: an ambiguous timeout is never retried on
+			// the original key. Observe the synthetic counter after a
+			// bounded settle, then use an independent fresh key.
+			time.Sleep(time.Second)
+			readCtx, readCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			counter, readErr := client.Get(readCtx, "rl:garnet_parallel_contract:"+id).Int64()
+			readCancel()
+			switch {
+			case readErr == nil:
+				t.Logf("post-timeout diagnostic: first counter=%d", counter)
+			case errors.Is(readErr, redis.Nil):
+				t.Log("post-timeout diagnostic: first counter absent")
+			default:
+				t.Logf("post-timeout diagnostic: counter read=%s", redisStartupPingFailureKind(readErr))
+			}
+			stats := client.PoolStats()
+			t.Logf("post-timeout diagnostic: connections=%d idle=%d stale=%d", stats.TotalConns, stats.IdleConns, stats.StaleConns)
+			var secondAllowed, secondErrors atomic.Int32
+			diagnostic.mu.Lock()
+			clear(diagnostic.counts)
+			diagnostic.mu.Unlock()
+			diagnostic.enabled.Store(true)
+			secondStarted := time.Now()
+			for range workers {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					ok, err := middleware.AllowRateLimit(ctx, client, "garnet_parallel_contract_second", id, concurrentLimit, time.Minute, true)
+					if err != nil {
+						secondErrors.Add(1)
+					} else if ok {
+						secondAllowed.Add(1)
+					}
+				}()
+			}
+			wg.Wait()
+			diagnostic.enabled.Store(false)
+			t.Logf("second independent batch: elapsed-ms=%d allowed=%d errors=%d transport=%d success=%d", time.Since(secondStarted).Milliseconds(), secondAllowed.Load(), secondErrors.Load(), diagnostic.counts["transport-transient"], diagnostic.counts["success"])
 			t.Fatalf("16-worker limiter contract: allowed=%d failures=%d deadline=%d canceled=%d other=%d", allowed.Load(), failures.Load(), deadline.Load(), canceled.Load(), other.Load())
 		}
 		t.Log("PASS: 16-worker native Garnet refresh and limiter contract")
