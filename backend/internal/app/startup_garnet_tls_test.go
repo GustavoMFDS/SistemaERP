@@ -100,7 +100,7 @@ func TestGarnetStartupDialerPreservesExplicitPolicy(t *testing.T) {
 func TestLocalGarnetTransportScope(t *testing.T) {
 	for _, tc := range []struct {
 		name, addr, network string
-		tls, bounded bool
+		tls, bounded        bool
 	}{
 		{"local TLS", "localhost:64325", "tcp", true, true},
 		{"IPv4 TLS", "127.0.0.1:64325", "tcp4", true, true},
