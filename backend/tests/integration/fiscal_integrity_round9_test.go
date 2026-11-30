@@ -95,8 +95,8 @@ func TestFiscalGenerationCommitsInvoiceXMLAndAuditTogether(t *testing.T) {
 	}
 	svc := fiscapp.NewFiscalServiceWithProvider(db.NewPgxUnitOfWork(pool), fiscinfra.NewFiscalRepo(pool), salesinfra.NewSalesRepo(pool), invinfra.NewProductsRepo(pool), fiscmvp.New(), audit.New(pool, slog.Default()), validator.New(), slog.Default())
 	req := fiscapp.GenerateXMLRequest{SaleID: sale}
-	// Existing user without membership: mandatory transactional audit must
-	// reject the actor, rolling back the invoice and XML already inserted.
+	// Existing user without membership must be rejected before any business
+	// write. The committed invoice, XML and audit counts must remain zero.
 	if inv, xml, err := svc.GenerateNFeXML(ctx, tenant, outsider, req); !errors.Is(err, common.ErrForbidden) || inv != "" || xml != "" {
 		t.Fatalf("generation foreign actor: %v", err)
 	}
@@ -110,6 +110,19 @@ func TestFiscalGenerationCommitsInvoiceXMLAndAuditTogether(t *testing.T) {
 	counts()
 	if invoices != 0 || xmls != 0 || audits != 0 {
 		t.Fatal("failed generation left committed evidence")
+	}
+	if _, err := pool.Exec(ctx, "UPDATE user_tenants SET active=false WHERE tenant_id=$1 AND user_id=$2", tenant, actor); err != nil {
+		t.Fatal(err)
+	}
+	if inv, xml, err := svc.GenerateNFeXML(ctx, tenant, actor, req); !errors.Is(err, common.ErrForbidden) || inv != "" || xml != "" {
+		t.Fatalf("generation inactive actor: %v", err)
+	}
+	counts()
+	if invoices != 0 || xmls != 0 || audits != 0 {
+		t.Fatal("inactive actor generation left committed evidence")
+	}
+	if _, err := pool.Exec(ctx, "UPDATE user_tenants SET active=true WHERE tenant_id=$1 AND user_id=$2", tenant, actor); err != nil {
+		t.Fatal(err)
 	}
 	invoice, xml, err := svc.GenerateNFeXML(ctx, tenant, actor, req)
 	if err != nil || invoice == "" || xml == "" {

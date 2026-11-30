@@ -104,6 +104,16 @@ func TestInventoryAdjustmentIsTenantScopedAndAuditedAtomically(t *testing.T) {
 		t.Fatalf("foreign actor adjustment: %v", err)
 	}
 	check(a, 0, 0, 0)
+	if _, err := pool.Exec(ctx, "UPDATE user_tenants SET active=false WHERE tenant_id=$1 AND user_id=$2", a, actorA); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Adjust(ctx, a, actorA, req); !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("inactive actor adjustment: %v", err)
+	}
+	check(a, 0, 0, 0)
+	if _, err := pool.Exec(ctx, "UPDATE user_tenants SET active=true WHERE tenant_id=$1 AND user_id=$2", a, actorA); err != nil {
+		t.Fatal(err)
+	}
 	if err := svc.Adjust(ctx, a, actorA, req); err != nil {
 		t.Fatal(err)
 	}

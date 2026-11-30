@@ -207,6 +207,9 @@ func (s *FiscalService) GenerateNFeXML(ctx context.Context, tenantID string, act
 	if sale.Status != "finalized" {
 		return "", "", common.ErrSaleNotFinalized
 	}
+	if err := audit.RequireActiveActorTx(ctx, tx, tenantID, actorUserID); err != nil {
+		return "", "", err
+	}
 
 	exists, err := s.fiscal.ExistsInvoiceForSale(ctx, tx, tenantID, req.SaleID)
 	if err != nil {

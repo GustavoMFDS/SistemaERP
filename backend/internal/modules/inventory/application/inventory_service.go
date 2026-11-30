@@ -256,6 +256,9 @@ func (s *InventoryService) Adjust(ctx context.Context, tenantID string, actorUse
 	if _, ok := products[req.ProductID]; !ok {
 		return common.ErrNotFound
 	}
+	if err := audit.RequireActiveActorTx(ctx, tx, tenantID, actorUserID); err != nil {
+		return err
+	}
 	if err := s.inv.EnsureBalanceRow(ctx, tx, tenantID, req.ProductID); err != nil {
 		return err
 	}
