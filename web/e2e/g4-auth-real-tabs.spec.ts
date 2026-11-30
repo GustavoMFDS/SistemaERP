@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures'
+import { expect, test } from '@playwright/test'
 
 test('real backend rotates sessions across tabs and confirms shared logout', async ({ page, context }) => {
   test.skip(process.env.E2E_DISPOSABLE_DATABASE !== '1', 'requires an explicitly disposable backend')
@@ -7,6 +7,10 @@ test('real backend rotates sessions across tabs and confirms shared logout', asy
   await page.getByLabel('Senha', { exact: true }).fill('admin123')
   await page.getByRole('button', { name: 'Entrar', exact: true }).click()
   await expect(page).toHaveURL(/\/home$/)
+  const reminder = page.getByRole('dialog', { name: 'Sua configuração fiscal ainda não está concluída' })
+  await expect(reminder).toBeVisible()
+  await reminder.getByRole('button', { name: 'Agora não' }).click()
+  await expect(reminder).toHaveCount(0)
   const other = await context.newPage()
   try {
     await other.goto('/setup')
