@@ -2142,6 +2142,8 @@ jobs:
           psql_db < backend/tests/integration/finance_membership_relationships.sql
           psql_db -Atc "SELECT version || ':' || dirty FROM schema_migrations" | grep -Fx '54:false'
 
+      - name: Verify v55 business tenant roots, atomic refusal and rollback
+        run: bash scripts/ci-business-tenant-roots-v55.sh
       - name: Run tagged integration tests twice against the same disposable database
         working-directory: backend
         env:

@@ -28,3 +28,7 @@ Hosted integration runs the preflight against its existing disposable test DB an
 ## Synthetic detection contract
 
 The separate hosted CI probe creates a fresh schema-54 database without demo seed, refuses reuse, checks 21 zero baseline counts, then inserts one orphan category, one expense with a foreign actor, and one audit event with a foreign actor. A valid category, inactive historical membership, actorless records and a global audit event are negative controls. Exactly three counters must increase to one; every other counter must remain zero. Two repeated read-only scans must preserve the fingerprints of all rows in the six affected tables. The database is discarded after the test; no production connection or constraint bypass is used. This is representative detection evidence, not positive coverage for every counter or proof that a foreign audit actor is invalid. No new constraints are introduced.
+
+## Business tenant roots v55 candidate
+
+Nine non-null business roots gain validated RESTRICT foreign keys in a single transaction; four non-indexed tenant columns gain indexes. No audit root or actor FK is added. Existing inconsistent data causes atomic refusal; no automatic repair. Hosted CI checks refusal on a synthetic historical orphan, all nine direct insert/update/delete contracts, rollback/reapply and unchanged fixture fingerprints. Production restored-data preflight and operational release validation remain separate.
