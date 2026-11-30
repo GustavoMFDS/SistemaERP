@@ -202,6 +202,10 @@ export default function PDVPage() {
   const [legacyQueueCount, setLegacyQueueCount] = useState<number>(getLegacyQueueCount())
 
   const [cashSessionId, setCashSessionIdState] = useState(getCashSessionId())
+  const [cashRecovery, setCashRecovery] = useState<'checking' | 'ready' | 'unavailable'>(navigator.onLine ? 'checking' : 'unavailable')
+  const [cashMutating, setCashMutating] = useState(false)
+  const cashRecoveryInFlight = useRef<Promise<boolean> | null>(null)
+  const cashMutationInFlight = useRef(false)
   const [openingAmount, setOpeningAmount] = useState<number>(0)
   const [closingAmount, setClosingAmount] = useState<number>(0)
   const [closingByMethod, setClosingByMethod] = useState<Record<string, number>>({
@@ -416,9 +420,7 @@ export default function PDVPage() {
 
   useEffect(() => {
     void loadProducts()
-    void reconcileCurrentCashSession().catch(() => {
-      // Keep the local session hint on transient connectivity failures.
-    })
+    if (navigator.onLine) void refreshCashSession()
     apiJson<MeResponse>('/api/v1/auth/me')
       .then((me) => {
         const allowed = Boolean(me.permissions?.includes('sale:discount'))
@@ -434,6 +436,7 @@ export default function PDVPage() {
   useEffect(() => {
     function onOnline() {
       setOnline(true)
+      void refreshCashSession()
       void syncPending()
     }
     function onOffline() {
@@ -455,24 +458,51 @@ export default function PDVPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function reconcileCurrentCashSession(): Promise<boolean> {
-    try {
-      const current = await apiJson<CurrentCashSessionResponse>('/api/v1/cash/sessions/current')
-      setCashSessionId(current.id)
-      setCashSessionIdState(current.id)
-      return true
-    } catch (e: unknown) {
-      if (e instanceof APIError && e.status === 404) {
-        clearCashSessionId()
-        setCashSessionIdState('')
-        return false
+  function reconcileCurrentCashSession(): Promise<boolean> {
+    if (cashRecoveryInFlight.current) return cashRecoveryInFlight.current
+    const scope = getSessionScope()
+    setCashRecovery('checking')
+    const pending = (async () => {
+      try {
+        const current = await apiJson<CurrentCashSessionResponse>('/api/v1/cash/sessions/current')
+        if (!scope || getSessionScope() !== scope) throw new Error('Sessão de autenticação mudou.')
+        if (!current.id || current.status !== 'open') throw new Error('Resposta de caixa inválida.')
+        setCashSessionId(current.id)
+        setCashSessionIdState(current.id)
+        setCashRecovery('ready')
+        return true
+      } catch (e: unknown) {
+        if (scope && getSessionScope() === scope && e instanceof APIError && e.status === 404) {
+          clearCashSessionId()
+          setCashSessionIdState('')
+          setCashRecovery('ready')
+          return false
+        }
+        setCashRecovery('unavailable')
+        throw e
+      } finally {
+        cashRecoveryInFlight.current = null
       }
-      throw e
+    })()
+    cashRecoveryInFlight.current = pending
+    return pending
+  }
+
+  async function refreshCashSession() {
+    if (cashMutationInFlight.current || !navigator.onLine) return
+    try {
+      await reconcileCurrentCashSession()
+    } catch {
+      // Retain the scoped hint for offline continuity. An unknown server state
+      // never authorizes opening a new cash session.
     }
   }
 
   async function openCash(e: FormEvent) {
     e.preventDefault()
+    if (!navigator.onLine || cashRecovery !== 'ready' || cashRecoveryInFlight.current || cashMutationInFlight.current || cashSessionId) return
+    cashMutationInFlight.current = true
+    setCashMutating(true)
     setError('')
     try {
       const res = await apiJson<CashOpenResponse>('/api/v1/cash/sessions/open', {
@@ -494,11 +524,16 @@ export default function PDVPage() {
         }
       }
       setError(errorMessage(e))
+      // An ambiguous open result must be reconciled before another attempt.
+      await reconcileCurrentCashSession().catch(() => {})
+    } finally {
+      cashMutationInFlight.current = false
+      setCashMutating(false)
     }
   }
 
   async function recordCashMovement(movementType: 'supply' | 'withdrawal') {
-    if (!cashSessionId || movementAmount <= 0) return
+    if (!cashSessionId || movementAmount <= 0 || cashRecoveryInFlight.current || cashMutationInFlight.current) return
     setError('')
 
     const amount = Number(movementAmount) || 0
@@ -549,7 +584,7 @@ export default function PDVPage() {
   }
 
   async function closeCash() {
-    if (!cashSessionId) return
+    if (!cashSessionId || cashRecoveryInFlight.current || cashMutationInFlight.current || !navigator.onLine) return
     setError('')
 
     const legacyPending = getLegacyQueueCount()
@@ -579,6 +614,8 @@ export default function PDVPage() {
       return
     }
 
+    cashMutationInFlight.current = true
+    setCashMutating(true)
     try {
       const result = await apiJson<CashCloseResponse>(
         `/api/v1/cash/sessions/${cashSessionId}/close`,
@@ -617,6 +654,10 @@ export default function PDVPage() {
         }
       }
       setError(errorMessage(e))
+      await reconcileCurrentCashSession().catch(() => {})
+    } finally {
+      cashMutationInFlight.current = false
+      setCashMutating(false)
     }
   }
 
@@ -880,7 +921,7 @@ export default function PDVPage() {
   const paymentReady = payMethod === 'cash'
     ? hasEnoughCash
     : confirmedPaymentFingerprint === paymentFingerprint
-  const canFinalize = Boolean(cashSessionId && items.length > 0 && computedTotal > 0 && paymentReady)
+  const canFinalize = Boolean(cashSessionId && !cashMutating && cashRecovery !== 'checking' && items.length > 0 && computedTotal > 0 && paymentReady)
 
   async function refreshFiscalStatus(id: string) {
     if (!id || id.startsWith('offline:')) return
@@ -1044,7 +1085,7 @@ export default function PDVPage() {
   }
 
   async function finalizeSale() {
-    if (!canFinalize || finalizeInFlight.current) return
+    if (!canFinalize || finalizeInFlight.current || cashMutationInFlight.current || cashRecoveryInFlight.current) return
 
     finalizeInFlight.current = true
     setFinalizing(true)
@@ -1276,6 +1317,13 @@ export default function PDVPage() {
             {cashSessionId ? 'O caixa está aberto. Você já pode registrar vendas.' : 'Informe o valor inicial em dinheiro para começar o turno.'}
           </p>
         </div>
+        {cashRecovery === 'checking' ? <p role="status" className="mb-2 text-sm text-slate-600">Conferindo sessão de caixa…</p> : null}
+        {cashRecovery === 'unavailable' && online ? (
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-sm text-amber-800">Não foi possível confirmar o caixa no servidor.</p>
+            <button type="button" disabled={cashMutating} onClick={() => void refreshCashSession()} className="rounded border px-2 py-1 text-sm">Conferir caixa novamente</button>
+          </div>
+        ) : null}
         {cashSessionId ? (
           <div className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
@@ -1368,7 +1416,7 @@ export default function PDVPage() {
                 className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
               />
             </label>
-            <button type="submit" disabled={Boolean(cashSessionId)}
+            <button type="submit" disabled={Boolean(cashSessionId) || !online || cashRecovery !== 'ready' || cashMutating}
               className="rounded-lg bg-slate-900 px-6 py-3 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50">
               Abrir
             </button>
@@ -1969,7 +2017,7 @@ export default function PDVPage() {
             </div>
           </div>
           <div className="mt-5 flex justify-end border-t border-slate-100 pt-5">
-            <button type="button" onClick={() => void closeCash()}
+            <button type="button" disabled={!online || cashRecovery === 'checking' || cashMutating} onClick={() => void closeCash()}
               className="rounded-lg border border-slate-400 bg-white px-5 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-100">
               Fechar caixa
             </button>
