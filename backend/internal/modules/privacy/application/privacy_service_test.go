@@ -198,3 +198,18 @@ func (f *fakePrivacyRepo) RevokeConsent(ctx context.Context, tenantID, id string
 	f.revoked = true
 	return nil
 }
+
+func TestSubjectActionsRejectMalformedRequestBeforeRepositoryAccess(t *testing.T) {
+	svc := NewService(nil)
+	ctx := context.Background()
+	event := audit.Event{}
+	if data, err := svc.ExportSubjectData(ctx, "tenant-1", "not-a-uuid", event); data != nil || err != common.ErrValidation {
+		t.Fatalf("invalid export: data=%v err=%v", data, err)
+	}
+	if err := svc.AnonymizeSubject(ctx, "tenant-1", "not-a-uuid", event); err != common.ErrValidation {
+		t.Fatalf("invalid anonymization: %v", err)
+	}
+	if err := svc.BlockSubject(ctx, "tenant-1", "not-a-uuid", event); err != common.ErrValidation {
+		t.Fatalf("invalid block: %v", err)
+	}
+}

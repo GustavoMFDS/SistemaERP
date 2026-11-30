@@ -77,6 +77,9 @@ func (s *Service) UpdateRequestStatus(ctx context.Context, tenantID, id string, 
 }
 
 func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID string, event audit.Event) (map[string]any, error) {
+	if !isUUID(requestID) {
+		return nil, common.ErrValidation
+	}
 	req, err := s.repo.GetRequest(ctx, tenantID, requestID)
 	if err != nil {
 		return nil, err
@@ -88,6 +91,9 @@ func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID str
 }
 
 func (s *Service) AnonymizeSubject(ctx context.Context, tenantID, requestID string, event audit.Event) error {
+	if !isUUID(requestID) {
+		return common.ErrValidation
+	}
 	req, err := s.repo.GetRequest(ctx, tenantID, requestID)
 	if err != nil {
 		return err
@@ -99,6 +105,9 @@ func (s *Service) AnonymizeSubject(ctx context.Context, tenantID, requestID stri
 }
 
 func (s *Service) BlockSubject(ctx context.Context, tenantID, requestID string, event audit.Event) error {
+	if !isUUID(requestID) {
+		return common.ErrValidation
+	}
 	req, err := s.repo.GetRequest(ctx, tenantID, requestID)
 	if err != nil {
 		return err

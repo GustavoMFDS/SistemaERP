@@ -196,7 +196,7 @@ func writePrivacyError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, r, http.StatusForbidden, "forbidden", "acao administrativa exige procedimento controlado", nil)
 	case errors.Is(err, common.ErrConflict):
 		writeError(w, r, http.StatusConflict, "conflict", "operacao incompativel com o estado ou vinculos do titular", nil)
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, common.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "recurso nao encontrado", nil)
 	default:
 		writeError(w, r, http.StatusBadRequest, "validation_error", "nao foi possivel processar a solicitacao", nil)
