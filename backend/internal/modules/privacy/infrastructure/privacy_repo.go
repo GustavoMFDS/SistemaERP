@@ -20,9 +20,43 @@ func NewRepo(dbpool *pgxpool.Pool) *Repo {
 	return &Repo{db: dbpool}
 }
 
-func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req privacyapp.CreateRequest) (string, error) {
+func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req privacyapp.CreateRequest, event audit.Event) (string, error) {
+	if event.ActorUserID != actorUserID || actorUserID == "" || event.TenantID != tenantID ||
+		event.ResourceType != "data_subject_request" || event.ResourceID != "" ||
+		event.Action != "privacy.request.create" || event.Outcome != "success" {
+		return "", common.ErrValidation
+	}
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, actorUserID).Scan(&allowed); err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", common.ErrForbidden
+	}
+	if req.SubjectID != nil {
+		var scoped bool
+		switch req.SubjectType {
+		case "customer":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM customers WHERE tenant_id=$1 AND id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		case "user":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants WHERE tenant_id=$1 AND user_id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		default:
+			return "", common.ErrValidation
+		}
+		if err != nil {
+			return "", err
+		}
+		if !scoped {
+			return "", pgx.ErrNoRows
+		}
+	}
 	var id string
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO data_subject_requests(
 			tenant_id, subject_type, subject_id, requester_email, request_type,
 			notes, created_by_user_id, request_id
@@ -30,7 +64,16 @@ func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, request
 		VALUES ($1,$2,NULLIF($3, '')::uuid,$4,$5,$6,NULLIF($7, '')::uuid,$8)
 		RETURNING id::text
 	`, tenantID, req.SubjectType, strPtr(req.SubjectID), req.RequesterEmail, req.RequestType, req.Notes, actorUserID, requestID).Scan(&id)
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	event.ResourceID = id
+	event.RequestID = requestID
+	event.Metadata = nil
+	if err := r.commitMutation(ctx, tx, tenantID, "privacy.request.create", event); err != nil {
+		return "", err
+	}
+	return id, nil
 }
 
 func (r *Repo) ListRequests(ctx context.Context, tenantID string, limit, offset int) ([]privacy.DataSubjectRequest, error) {

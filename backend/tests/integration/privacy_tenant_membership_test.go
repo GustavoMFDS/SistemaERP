@@ -111,6 +111,32 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		t.Fatal("consent creation not rolled back")
 	}
 	goodAudit := audit.Event{ActorUserID: admin}
+	request := privacyapp.CreateRequest{SubjectType: "user", SubjectID: &shared, RequestType: "export"}
+	if id, err := svc.CreateRequest(ctx, a, admin, "request-ci", request, badAudit); err == nil || id != "" {
+		t.Fatal("request committed without audit")
+	}
+	var requestCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM data_subject_requests WHERE tenant_id=$1", a).Scan(&requestCount); err != nil || requestCount != 0 {
+		t.Fatal("request not rolled back")
+	}
+	if _, err := svc.CreateRequest(ctx, c, admin, "request-ci", request, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("unrelated tenant request: %v", err)
+	}
+	if _, err := svc.CreateRequest(ctx, a, shared, "request-ci", request, goodAudit); !errors.Is(err, common.ErrValidation) {
+		t.Fatalf("mismatched audit identity: %v", err)
+	}
+	createdRequest, err := svc.CreateRequest(ctx, a, admin, "request-ci", request, goodAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requestAudits int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND actor_user_id=$3 AND action='privacy.request.create'", a, createdRequest, admin).Scan(&requestAudits); err != nil || requestAudits != 1 {
+		t.Fatal("request audit missing or duplicated")
+	}
+	email := "unlinked@example.invalid"
+	if _, err := svc.CreateRequest(ctx, b, admin, "request-ci-email", privacyapp.CreateRequest{SubjectType: "customer", RequesterEmail: &email, RequestType: "export"}, goodAudit); err != nil {
+		t.Fatalf("unlinked email request: %v", err)
+	}
 	if _, err := svc.RecordConsent(ctx, c, "consent-ci", consent, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("unrelated tenant consent: %v", err)
 	}

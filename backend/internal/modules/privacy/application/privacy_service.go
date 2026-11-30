@@ -39,12 +39,12 @@ func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
-func (s *Service) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest) (string, error) {
+func (s *Service) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest, event audit.Event) (string, error) {
 	req.normalize()
 	if err := validateCreateRequest(req); err != nil {
 		return "", err
 	}
-	return s.repo.CreateRequest(ctx, tenantID, actorUserID, requestID, req)
+	return s.repo.CreateRequest(ctx, tenantID, actorUserID, requestID, req, requestMutationEvent(event, tenantID, "", "privacy.request.create"))
 }
 
 func (s *Service) ListRequests(ctx context.Context, tenantID string, limit, offset int) (any, error) {

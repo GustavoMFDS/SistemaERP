@@ -17,7 +17,7 @@ func TestCreateRequestValidatesAndUsesTenantContext(t *testing.T) {
 		SubjectType: "customer",
 		SubjectID:   &subjectID,
 		RequestType: "export",
-	})
+	}, audit.Event{ActorUserID: "actor-1"})
 	if err != nil {
 		t.Fatalf("CreateRequest returned error: %v", err)
 	}
@@ -31,7 +31,7 @@ func TestCreateRequestRejectsInvalidInput(t *testing.T) {
 	_, err := svc.CreateRequest(context.Background(), "tenant-1", "actor-1", "req-1", CreateRequest{
 		SubjectType: "customer",
 		RequestType: "export",
-	})
+	}, audit.Event{ActorUserID: "actor-1"})
 	if err != common.ErrValidation {
 		t.Fatalf("expected validation error, got %v", err)
 	}
@@ -151,7 +151,7 @@ type fakePrivacyRepo struct {
 	request        privacy.DataSubjectRequest
 }
 
-func (f *fakePrivacyRepo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest) (string, error) {
+func (f *fakePrivacyRepo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest, event audit.Event) (string, error) {
 	f.createdTenant = tenantID
 	return "22222222-2222-2222-2222-222222222222", nil
 }

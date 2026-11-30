@@ -8,7 +8,7 @@ import (
 )
 
 type Repository interface {
-	CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest) (string, error)
+	CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest, event audit.Event) (string, error)
 	ListRequests(ctx context.Context, tenantID string, limit, offset int) ([]privacy.DataSubjectRequest, error)
 	GetRequest(ctx context.Context, tenantID, id string) (privacy.DataSubjectRequest, error)
 	UpdateRequestStatus(ctx context.Context, tenantID, id, previousStatus, status string, notes *string, event audit.Event) error
