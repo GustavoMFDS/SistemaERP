@@ -202,6 +202,15 @@ func (r *Repo) mutateUserSubject(ctx context.Context, tenantID, subjectID string
 		// Include inactive memberships: historical ownership is still shared.
 		return common.ErrConflict
 	}
+	// The company lock also fences cash opening. Do not strand a session
+	// whose operator is about to lose access in this company.
+	var openCash bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM cash_sessions WHERE tenant_id=$1 AND opened_by_user_id=$2 AND status='open')", tenantID, subjectID).Scan(&openCash); err != nil {
+		return err
+	}
+	if openCash {
+		return common.ErrConflict
+	}
 	tag, err := tx.Exec(ctx, "UPDATE user_tenants SET active=false WHERE tenant_id=$1 AND user_id=$2", tenantID, subjectID)
 	if err != nil {
 		return err

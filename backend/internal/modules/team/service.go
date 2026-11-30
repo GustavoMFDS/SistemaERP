@@ -418,6 +418,15 @@ func (s *Service) UpdateMember(ctx context.Context, tenantID, actorID, userID, r
 	action := "team.member.role"
 	metadata := map[string]any{"role": role}
 	if active != nil {
+		if !*active {
+			var openCash bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM cash_sessions WHERE tenant_id=$1 AND opened_by_user_id=$2 AND status='open')", tenantID, userID).Scan(&openCash); err != nil {
+				return err
+			}
+			if openCash {
+				return common.ErrConflict
+			}
+		}
 		action = "team.member.status"
 		metadata = map[string]any{"active": *active}
 		tag, err := tx.Exec(ctx, `
