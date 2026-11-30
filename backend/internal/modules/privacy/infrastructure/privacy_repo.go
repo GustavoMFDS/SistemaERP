@@ -269,16 +269,66 @@ func (r *Repo) mutateUserSubject(ctx context.Context, tenantID, subjectID string
 	return r.commitMutation(ctx, tx, tenantID, action, event)
 }
 
-func (r *Repo) RecordConsent(ctx context.Context, tenantID, requestID string, req privacyapp.ConsentCreateRequest) (string, error) {
+func (r *Repo) RecordConsent(ctx context.Context, tenantID, requestID string, req privacyapp.ConsentCreateRequest, event audit.Event) (string, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := validateConsentActor(ctx, tx, tenantID, "privacy.consent.create", "", event); err != nil {
+		return "", err
+	}
+	if req.SubjectID != nil {
+		var scoped bool
+		switch req.SubjectType {
+		case "customer":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM customers WHERE tenant_id=$1 AND id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		case "user":
+			err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants WHERE tenant_id=$1 AND user_id=$2)", tenantID, *req.SubjectID).Scan(&scoped)
+		default:
+			return "", common.ErrValidation
+		}
+		if err != nil {
+			return "", err
+		}
+		if !scoped {
+			return "", pgx.ErrNoRows
+		}
+	}
 	var id string
-	err := r.db.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		INSERT INTO consent_records(
 			tenant_id, subject_type, subject_id, purpose, consent_text_version, source, request_id
 		)
 		VALUES ($1,$2,NULLIF($3, '')::uuid,$4,$5,$6,$7)
 		RETURNING id::text
 	`, tenantID, req.SubjectType, strPtr(req.SubjectID), req.Purpose, req.ConsentTextVersion, req.Source, requestID).Scan(&id)
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	event.ResourceID = id
+	if err := audit.New(r.db, nil).RecordTx(ctx, tx, event); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func validateConsentActor(ctx context.Context, tx pgx.Tx, tenantID, action, id string, event audit.Event) error {
+	if event.TenantID != tenantID || event.Action != action || event.ActorUserID == "" ||
+		event.ResourceType != "consent_record" || event.ResourceID != id || event.Outcome != "success" {
+		return common.ErrValidation
+	}
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, event.ActorUserID).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return common.ErrForbidden
+	}
+	return nil
 }
 
 func (r *Repo) ListConsents(ctx context.Context, tenantID string, limit, offset int) ([]privacy.ConsentRecord, error) {
@@ -306,15 +356,26 @@ func (r *Repo) ListConsents(ctx context.Context, tenantID string, limit, offset 
 	return items, rows.Err()
 }
 
-func (r *Repo) RevokeConsent(ctx context.Context, tenantID, id string) error {
-	tag, err := r.db.Exec(ctx, `UPDATE consent_records SET withdrawn_at=COALESCE(withdrawn_at, now()) WHERE tenant_id=$1 AND id=$2`, tenantID, id)
+func (r *Repo) RevokeConsent(ctx context.Context, tenantID, id string, event audit.Event) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := validateConsentActor(ctx, tx, tenantID, "privacy.consent.revoke", id, event); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE consent_records SET withdrawn_at=COALESCE(withdrawn_at, now()) WHERE tenant_id=$1 AND id=$2`, tenantID, id)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return pgx.ErrNoRows
 	}
-	return nil
+	if err := audit.New(r.db, nil).RecordTx(ctx, tx, event); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *Repo) exportCustomer(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) (map[string]any, error) {

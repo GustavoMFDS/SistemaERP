@@ -13,6 +13,7 @@ import (
 	"github.com/example/sistemaemgo/internal/modules/audit"
 	authinfra "github.com/example/sistemaemgo/internal/modules/auth/infrastructure"
 	"github.com/example/sistemaemgo/internal/modules/common"
+	privacyapp "github.com/example/sistemaemgo/internal/modules/privacy/application"
 	privacyinfra "github.com/example/sistemaemgo/internal/modules/privacy/infrastructure"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -36,7 +37,7 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
 		defer stop()
 		for _, id := range tenants {
-			for _, q := range []string{"DELETE FROM audit_logs WHERE tenant_id=$1", "DELETE FROM data_subject_requests WHERE tenant_id=$1"} {
+			for _, q := range []string{"DELETE FROM audit_logs WHERE tenant_id=$1", "DELETE FROM data_subject_requests WHERE tenant_id=$1", "DELETE FROM consent_records WHERE tenant_id=$1"} {
 				if _, err := pool.Exec(cleanup, q, id); err != nil {
 					t.Errorf("cleanup privacy audit fixture: %v", err)
 				}
@@ -97,6 +98,45 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 	event := func(tenant, action string) audit.Event {
 		return audit.Event{TenantID: tenant, ActorUserID: admin, Action: action,
 			ResourceType: "data_subject_request", ResourceID: uuid.NewString(), Outcome: "success"}
+	}
+	// Consent mutations and required audit must commit together.
+	svc := privacyapp.NewService(repo)
+	consent := privacyapp.ConsentCreateRequest{SubjectType: "user", SubjectID: &shared, Purpose: "Synthetic CI", ConsentTextVersion: "v1", Source: "ci"}
+	badAudit := audit.Event{ActorUserID: admin, IP: "invalid-inet-ci"}
+	if id, err := svc.RecordConsent(ctx, a, "consent-ci", consent, badAudit); err == nil || id != "" {
+		t.Fatal("consent created despite failed audit")
+	}
+	var consentCount int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM consent_records WHERE tenant_id=$1", a).Scan(&consentCount); err != nil || consentCount != 0 {
+		t.Fatal("consent creation not rolled back")
+	}
+	goodAudit := audit.Event{ActorUserID: admin}
+	if _, err := svc.RecordConsent(ctx, c, "consent-ci", consent, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("unrelated tenant consent: %v", err)
+	}
+	consentID, err := svc.RecordConsent(ctx, a, "consent-ci", consent, goodAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RevokeConsent(ctx, a, consentID, badAudit); err == nil {
+		t.Fatal("consent revoked despite failed audit")
+	}
+	var revoked bool
+	if err := pool.QueryRow(ctx, "SELECT withdrawn_at IS NOT NULL FROM consent_records WHERE tenant_id=$1 AND id=$2", a, consentID).Scan(&revoked); err != nil || revoked {
+		t.Fatal("consent revocation not rolled back")
+	}
+	if err := svc.RevokeConsent(ctx, b, consentID, goodAudit); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("cross-tenant consent revoke: %v", err)
+	}
+	if err := svc.RevokeConsent(ctx, a, consentID, goodAudit); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT withdrawn_at IS NOT NULL FROM consent_records WHERE tenant_id=$1 AND id=$2", a, consentID).Scan(&revoked); err != nil || !revoked {
+		t.Fatal("authorized consent revocation did not commit")
+	}
+	var creates, revokes int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FILTER (WHERE action='privacy.consent.create'), count(*) FILTER (WHERE action='privacy.consent.revoke') FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND actor_user_id=$3", a, consentID, admin).Scan(&creates, &revokes); err != nil || creates != 1 || revokes != 1 {
+		t.Fatalf("consent audit counts create=%d revoke=%d err=%v", creates, revokes, err)
 	}
 	// Invalid inet input makes the real audit INSERT fail. The membership
 	// update must roll back with it, not merely log an error after commit.

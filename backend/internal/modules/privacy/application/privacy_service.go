@@ -120,12 +120,12 @@ func requestMutationEvent(event audit.Event, tenantID, requestID, action string)
 	return event
 }
 
-func (s *Service) RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest) (string, error) {
+func (s *Service) RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest, event audit.Event) (string, error) {
 	req.normalize()
 	if err := validateConsent(req); err != nil {
 		return "", err
 	}
-	return s.repo.RecordConsent(ctx, tenantID, requestID, req)
+	return s.repo.RecordConsent(ctx, tenantID, requestID, req, consentMutationEvent(event, tenantID, "", "privacy.consent.create"))
 }
 
 func (s *Service) ListConsents(ctx context.Context, tenantID string, limit, offset int) (any, error) {
@@ -133,11 +133,22 @@ func (s *Service) ListConsents(ctx context.Context, tenantID string, limit, offs
 	return s.repo.ListConsents(ctx, tenantID, limit, offset)
 }
 
-func (s *Service) RevokeConsent(ctx context.Context, tenantID, id string) error {
+func (s *Service) RevokeConsent(ctx context.Context, tenantID, id string, event audit.Event) error {
 	if !isUUID(id) {
 		return common.ErrValidation
 	}
-	return s.repo.RevokeConsent(ctx, tenantID, id)
+	return s.repo.RevokeConsent(ctx, tenantID, id, consentMutationEvent(event, tenantID, id, "privacy.consent.revoke"))
+}
+
+func consentMutationEvent(event audit.Event, tenantID, id, action string) audit.Event {
+	event.TenantID = tenantID
+	event.ResourceType = "consent_record"
+	event.ResourceID = id
+	event.Action = action
+	event.Outcome = "success"
+	// The record holds the purpose; the audit need not duplicate personal text.
+	event.Metadata = nil
+	return event
 }
 
 func (r *CreateRequest) normalize() {

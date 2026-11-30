@@ -15,7 +15,7 @@ type Repository interface {
 	ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) (map[string]any, error)
 	AnonymizeSubject(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) error
 	BlockSubject(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) error
-	RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest) (string, error)
+	RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest, event audit.Event) (string, error)
 	ListConsents(ctx context.Context, tenantID string, limit, offset int) ([]privacy.ConsentRecord, error)
-	RevokeConsent(ctx context.Context, tenantID, id string) error
+	RevokeConsent(ctx context.Context, tenantID, id string, event audit.Event) error
 }
