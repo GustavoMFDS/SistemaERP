@@ -16,6 +16,11 @@ if($RunERPStartupSmoke -and (-not $FromIntegratedStage -or
    $env:ESTERIUM_CI_DATABASE_URL_FILE -notmatch 'database-url(?:-first-admin)?\.secret$')){
     throw 'ERP startup smoke requires the integrated PostgreSQL secret handoff.'
 }
+# DIAGNOSTIC BRANCH ONLY: this vendor comparison is never an installer pin.
+if ($FromIntegratedStage -or $RunERPStartupSmoke -or -not $RunSecurityRecoveryContract) {
+    throw 'Version comparison is restricted to the standalone hosted CI recovery contract.'
+}
+Write-Output 'DIAGNOSTIC ONLY: official Garnet v2.2.14; production pin unchanged.'
 if ($RunSecurityRecoveryContract -and $FromIntegratedStage) {
     throw 'Source-level recovery contract is restricted to the standalone hosted CI job.'
 }
@@ -310,11 +315,11 @@ try {
         }
         Write-Output 'PASS: Garnet CI uses the Garnet/WinSW bytes extracted from the native MIT EXE.'
     }else{
-        $url='https://github.com/microsoft/garnet/releases/download/v2.2.3/win-x64-based-readytorun.zip'
+        $url='https://github.com/microsoft/garnet/releases/download/v2.2.14/win-x64-based-readytorun.zip'
         Invoke-WebRequest -Uri $url -OutFile $zip -ErrorAction Stop
     }
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne
-        '5cd130686ab415b13c59d36d048a6faded81e707ffe6da5953f98beeb79f9f16') {
+        '8d7a99ab34fce4ecdb6c63b54db03407fd442ac083514c752fe98328897e384a') {
         throw 'Upstream official Garnet ZIP hash differs from independently pinned CI fixture.'
     }
     Expand-Archive -LiteralPath $zip -DestinationPath $bin -ErrorAction Stop
