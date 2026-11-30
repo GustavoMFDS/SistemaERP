@@ -7,6 +7,8 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,6 +78,50 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 		if err := verifyRedisSecurityPrimitives(ctx, client); err != nil {
 			t.Fatal("production startup security probe failed")
 		}
+		// Keep the historical 16-worker integration contract separate from
+		// the bounded four-call production startup probe.
+		const workers = 16
+		const concurrentLimit = 5
+		parallelToken := id + ":parallel"
+		if err := store.Save(ctx, parallelToken, user, 60); err != nil {
+			t.Fatal("concurrent refresh fixture save failed")
+		}
+		var consumed, allowed, failures atomic.Int32
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, err := store.Consume(ctx, parallelToken, user)
+				if err != nil {
+					failures.Add(1)
+				} else if ok {
+					consumed.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if failures.Load() != 0 || consumed.Load() != 1 {
+			t.Fatalf("16-worker refresh contract: consumed=%d failures=%d", consumed.Load(), failures.Load())
+		}
+		consume(parallelToken, user, false)
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ok, err := middleware.AllowRateLimit(ctx, client, "garnet_parallel_contract", id, concurrentLimit, time.Minute, true)
+				if err != nil {
+					failures.Add(1)
+				} else if ok {
+					allowed.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if failures.Load() != 0 || allowed.Load() != concurrentLimit {
+			t.Fatalf("16-worker limiter contract: allowed=%d failures=%d", allowed.Load(), failures.Load())
+		}
+		t.Log("PASS: 16-worker native Garnet refresh and limiter contract")
 		for _, token := range []string{active, used, revoked} {
 			if err := store.Save(ctx, token, user, 300); err != nil {
 				t.Fatal("refresh token persistence failed")

@@ -38,6 +38,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Start disposable PostgreSQL, Redis and migrations
         run: docker compose up -d db redis migrate
+      - name: Seed disposable compiled-SPA test identities
+        run: docker compose run --rm seed
       - name: Build final Vite assets for same-origin Go serving
         env:
           VITE_API_BASE_URL: ''
