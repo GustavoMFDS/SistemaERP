@@ -45,6 +45,9 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 	if err := configureRedisTLS(config.Config{RedisURL: u.String(), RedisCACertFile: cert}, options); err != nil {
 		t.Fatal("native Garnet TLS configuration failed")
 	}
+	// Mirror the local production request deadline and TLS dialer policy.
+	options.ContextTimeoutEnabled = true
+	configureLocalRedisStartupDialer(options)
 	client := redis.NewClient(options)
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -87,6 +90,7 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 			t.Fatal("concurrent refresh fixture save failed")
 		}
 		var consumed, allowed, failures atomic.Int32
+		var deadline, canceled, other atomic.Int32
 		var wg sync.WaitGroup
 		for range workers {
 			wg.Add(1)
@@ -112,6 +116,14 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 				ok, err := middleware.AllowRateLimit(ctx, client, "garnet_parallel_contract", id, concurrentLimit, time.Minute, true)
 				if err != nil {
 					failures.Add(1)
+					switch {
+					case errors.Is(err, context.DeadlineExceeded):
+						deadline.Add(1)
+					case errors.Is(err, context.Canceled):
+						canceled.Add(1)
+					default:
+						other.Add(1)
+					}
 				} else if ok {
 					allowed.Add(1)
 				}
@@ -119,7 +131,7 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 		}
 		wg.Wait()
 		if failures.Load() != 0 || allowed.Load() != concurrentLimit {
-			t.Fatalf("16-worker limiter contract: allowed=%d failures=%d", allowed.Load(), failures.Load())
+			t.Fatalf("16-worker limiter contract: allowed=%d failures=%d deadline=%d canceled=%d other=%d", allowed.Load(), failures.Load(), deadline.Load(), canceled.Load(), other.Load())
 		}
 		t.Log("PASS: 16-worker native Garnet refresh and limiter contract")
 		for _, token := range []string{active, used, revoked} {

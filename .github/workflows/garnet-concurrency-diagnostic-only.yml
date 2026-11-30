@@ -1,0 +1,24 @@
+name: Isolated native Garnet concurrency diagnostic
+on:
+  push:
+    branches: [agent/garnet-concurrency-diagnostic-20261130]
+permissions:
+  contents: read
+jobs:
+  native-garnet-concurrency:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Execute the unchanged 16-worker contract with production local TLS deadline policy
+        shell: pwsh
+        run: ./scripts/test-esterium-garnet-real-aof-ci.ps1 -RunSecurityRecoveryContract
