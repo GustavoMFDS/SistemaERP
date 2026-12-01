@@ -15,6 +15,7 @@ has no PR or current-head CI yet, so it is not approved for installation.
 | Local candidate branch | `codex/pr270-multicompany-final-20261201` |
 | Candidate code SHA tested locally | `2ba5e18203e6a407f565642f6a4134869e1924ee` |
 | Playwright tenant-switch spec SHA tested locally | `253c544c` |
+| Playwright cross-engine selection SHA | `2605ca87` |
 | Foundation base | `2601ec3e0026fae9016d07fabdff8798bac2c650` |
 | Candidate PR | Not created; publication is blocked pending direct user approval |
 | Application version | `APP_VERSION` defaults to `dev`; release version not assigned |
@@ -49,7 +50,7 @@ These results validate the Foundation SHA above, not the local candidate.
 | `go test -tags=integration -v ./tests/integration/...` | Compiled; fixture skipped | No disposable auth PostgreSQL/Redis environment was configured. The new real PostgreSQL/Redis lifecycle and HTTP-route scenario did not execute locally. |
 | `npm run build` | Pass | Production Vite build. |
 | `npm run lint` | Pass with one warning | Zero errors; existing `PDVPage.tsx:434` hook dependency warning for `refreshCashSession`. |
-| Chromium `tenant-switch.spec.ts` | 6/6 pass | Local Playwright using mocked API routes; covers switch/return, permission view, cash-key isolation, stale tab, queue guard with a queued cross-tab mutation, refresh/switch outages, and no-Web-Locks fail-closed behavior. It is not backend E2E evidence. |
+| Chromium, Firefox, and WebKit `tenant-switch.spec.ts` | 6/6 per engine (18/18 total) | Local Playwright using mocked API routes; covers switch/return, permission view, cash-key isolation, stale tab, queue guard with a queued cross-tab mutation, refresh/switch outages, and no-Web-Locks fail-closed behavior. It is not backend E2E evidence. |
 | Current-head GitHub CI / EDB / ZIP / OSS | Not run | The candidate branch has not been published and has no PR. |
 | Manual Windows VM | Not run | Reserved for the project owner and separate homologation. |
 
