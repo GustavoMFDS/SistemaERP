@@ -53,6 +53,10 @@ test('login, sale offline queue and reconnect sync', async ({ page, context }) =
     )
     .not.toBe('')
 
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await expect(page.getByText(/Há 1 venda\(s\) guardada\(s\) neste dispositivo/)).toBeVisible()
+  await expect(page).toHaveURL(/\/pdv$/)
+
   await context.setOffline(false)
   await expect.poll(async () => page.evaluate(async () => {
     const { getQueueSummary } = await import('/src/lib/offlineQueue.ts')
