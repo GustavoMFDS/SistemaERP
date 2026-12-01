@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/example/sistemaemgo/internal/platform/redisdiag"
 	dto "github.com/prometheus/client_model/go"
 )
 
@@ -73,5 +74,21 @@ func TestRateLimitDurationUsesBoundedLabels(t *testing.T) {
 	recordRateLimitDuration("synthetic-secret", fmt.Errorf("synthetic-secret: %w", context.DeadlineExceeded), 200*time.Millisecond, true)
 	if readCount() != before+1 {
 		t.Fatal("bounded duration observation missing")
+	}
+}
+
+func TestRateLimitPoolObservationUsesFixedSignals(t *testing.T) {
+	counter := rateLimitPoolObservations.WithLabelValues("other", "deadline", "completed_wait")
+	read := func() float64 {
+		m := &dto.Metric{}
+		if err := counter.Write(m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetCounter().GetValue()
+	}
+	before := read()
+	recordRateLimitPoolObservation("synthetic-secret", fmt.Errorf("synthetic-secret: %w", context.DeadlineExceeded), redisdiag.PoolObservation{Waits: 2, Misses: 1})
+	if read() != before+1 {
+		t.Fatal("missing bounded pool observation")
 	}
 }

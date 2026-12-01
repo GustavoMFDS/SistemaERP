@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/example/sistemaemgo/internal/platform/redisdiag"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -60,4 +61,17 @@ func recordRateLimitDuration(name string, err error, elapsed time.Duration, busy
 		pool = "busy"
 	}
 	rateLimitBackendDuration.WithLabelValues(policy, outcome, pool).Observe(elapsed.Seconds())
+}
+
+var rateLimitPoolObservations = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "sistemaemgo", Subsystem: "security", Name: "rate_limit_failure_pool_observations_total",
+	Help: "Client-wide pool signals observed across failed Redis limiter calls; overlapping calls can observe the same signal.",
+}, []string{"policy", "reason", "signal"})
+
+func recordRateLimitPoolObservation(name string, err error, obs redisdiag.PoolObservation) {
+	metricsOnce.Do(initMetrics)
+	policy, reason := rateLimitFailureLabels(name, err)
+	for _, signal := range obs.Signals() {
+		rateLimitPoolObservations.WithLabelValues(policy, reason, signal).Inc()
+	}
 }

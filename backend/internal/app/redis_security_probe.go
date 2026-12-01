@@ -9,6 +9,7 @@ import (
 
 	"github.com/example/sistemaemgo/internal/httpapi/middleware"
 	authinfra "github.com/example/sistemaemgo/internal/modules/auth/infrastructure"
+	"github.com/example/sistemaemgo/internal/platform/redisdiag"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -64,6 +65,8 @@ func verifyRedisSecurityPrimitives(parent context.Context, client *redis.Client)
 	var allowed atomic.Int32
 	errorsSeen.reset()
 	key := "esterium:startup:" + uuid.NewString()
+	before := client.PoolStats()
+	started := time.Now()
 	for range concurrentCalls {
 		wg.Add(1)
 		go func() {
@@ -79,7 +82,7 @@ func verifyRedisSecurityPrimitives(parent context.Context, client *redis.Client)
 	}
 	wg.Wait()
 	if errorsSeen.total.Load() != 0 || allowed.Load() != rateLimit {
-		return errorsSeen.failure("rate-limit-atomic")
+		return withRateProbeObservation(errorsSeen.failure("rate-limit-atomic"), redisdiag.ObservePool(before, client.PoolStats()), time.Since(started), allowed.Load(), errorsSeen.total.Load())
 	}
 	return nil
 }
