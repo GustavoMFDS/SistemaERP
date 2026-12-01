@@ -21,6 +21,22 @@ function syncSessionChange(): void {
 window.addEventListener('storage', (event) => {
   if (event.key === SESSION_CHANGE_KEY || event.key === null) syncSessionChange()
 })
+
+// Bind deferred browser work to the session that requested it. A refresh in
+// the same generation may replace the token while the work is waiting.
+export function captureSessionGuard(): () => void {
+  const marker = observedSessionChange
+  const scope = tokenScope(getToken())
+  const usable = hasUsableAccessToken()
+  return () => {
+    syncSessionChange()
+    if (marker !== observedSessionChange || scope !== tokenScope(getToken()) ||
+        usable !== hasUsableAccessToken() || (usable && !scope)) {
+      throw new Error('A sessão mudou. Confira a empresa ativa antes de tentar novamente.')
+    }
+  }
+}
+
 function publishSessionChange(): void {
   const marker = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
   try {

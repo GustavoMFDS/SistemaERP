@@ -1,4 +1,4 @@
-import { APIError, apiJson, errorMessage } from './api'
+import { APIError, apiJson, captureSessionGuard, errorMessage } from './api'
 import { scopedStorageKey } from './auth'
 
 type QueueState = 'pending' | 'attention'
@@ -45,10 +45,20 @@ export async function withOfflineQueueLock<T>(work: () => T | Promise<T>, requir
   return navigator.locks.request(OFFLINE_QUEUE_LOCK, async () => await work())
 }
 
-export async function hasPendingOfflineQueueLockRequests(): Promise<boolean> {
-  if (!navigator.locks) return false
-  const snapshot = await navigator.locks.query()
-  return snapshot.pending?.some((lock) => lock.name === OFFLINE_QUEUE_LOCK) ?? false
+export async function withIdleOfflineQueueLock<T>(work: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) throw new Error('Este navegador não permite sincronizar a fila entre abas; atualize o navegador antes de trocar de empresa.')
+  return navigator.locks.request(OFFLINE_QUEUE_LOCK, { ifAvailable: true }, (lock) => {
+    if (!lock) throw new Error('A troca está bloqueada: há uma operação da fila em andamento. Aguarde a conclusão e tente novamente.')
+    return work()
+  })
+}
+
+function withQueueMutation<T>(work: (assertSession: () => void) => T | Promise<T>): Promise<T> {
+  const assertSession = captureSessionGuard()
+  return withOfflineQueueLock(() => {
+    assertSession()
+    return work(assertSession)
+  })
 }
 
 function safeJsonParse<T>(raw: string | null): T | null {
@@ -172,7 +182,7 @@ function loadQueue(persistChanges = true): QueuedRequest[] {
 
 function saveQueue(queue: QueuedRequest[]): void {
   const key = queueKey()
-  if (!key) return
+  if (!key) throw new Error('authenticated tenant/user scope is required')
   localStorage.setItem(key, JSON.stringify(queue))
 }
 
@@ -214,7 +224,7 @@ export function getLegacyQueueCount(): number {
 }
 
 export function claimLegacyQueue(): Promise<number> {
-  return withOfflineQueueLock(() => claimLegacyQueueLocked())
+  return withQueueMutation(claimLegacyQueueLocked)
 }
 
 function claimLegacyQueueLocked(): number {
@@ -257,7 +267,7 @@ function claimLegacyQueueLocked(): number {
 }
 
 export function discardLegacyQueue(): Promise<void> {
-  return withOfflineQueueLock(() => discardLegacyQueueLocked())
+  return withQueueMutation(discardLegacyQueueLocked)
 }
 
 function discardLegacyQueueLocked(): void {
@@ -265,7 +275,7 @@ function discardLegacyQueueLocked(): void {
 }
 
 export function enqueueRequest(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'intentCreatedAt' | 'state'>): Promise<string> {
-  return withOfflineQueueLock(() => enqueueRequestLocked(req))
+  return withQueueMutation(() => enqueueRequestLocked(req))
 }
 
 function enqueueRequestLocked(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'intentCreatedAt' | 'state'>): string {
@@ -304,7 +314,7 @@ export function isPriceChanged(error: unknown): boolean {
 }
 
 export function retryQueueItem(id: string): Promise<boolean> {
-  return withOfflineQueueLock(() => retryQueueItemLocked(id))
+  return withQueueMutation(() => retryQueueItemLocked(id))
 }
 
 function retryQueueItemLocked(id: string): boolean {
@@ -322,7 +332,7 @@ function retryQueueItemLocked(id: string): boolean {
 }
 
 export function discardQueueItem(id: string): Promise<boolean> {
-  return withOfflineQueueLock(() => discardQueueItemLocked(id))
+  return withQueueMutation(() => discardQueueItemLocked(id))
 }
 
 function discardQueueItemLocked(id: string): boolean {
@@ -338,7 +348,7 @@ export function markQueueItemAttention(
   reason: AttentionReason,
   message: string,
 ): Promise<boolean> {
-  return withOfflineQueueLock(() => markQueueItemAttentionLocked(id, reason, message))
+  return withQueueMutation(() => markQueueItemAttentionLocked(id, reason, message))
 }
 
 function markQueueItemAttentionLocked(
@@ -359,7 +369,7 @@ function markQueueItemAttentionLocked(
 }
 
 export function rebindQueueItemToCashSession(id: string, cashSessionId: string): Promise<boolean> {
-  return withOfflineQueueLock(() => rebindQueueItemToCashSessionLocked(id, cashSessionId))
+  return withQueueMutation(() => rebindQueueItemToCashSessionLocked(id, cashSessionId))
 }
 
 function rebindQueueItemToCashSessionLocked(id: string, cashSessionId: string): boolean {
@@ -432,7 +442,7 @@ export type FlushResult =
 
 export async function flushQueue(): Promise<FlushResult> {
   try {
-    return await withOfflineQueueLock(() => flushQueueLocked())
+    return await withQueueMutation(flushQueueLocked)
   } catch (error: unknown) {
     const summary = getQueueSummary()
     return {
@@ -442,7 +452,7 @@ export async function flushQueue(): Promise<FlushResult> {
   }
 }
 
-async function flushQueueLocked(): Promise<FlushResult> {
+async function flushQueueLocked(assertSession: () => void): Promise<FlushResult> {
   if (!navigator.onLine) {
     const summary = getQueueSummary()
     return { ok: true, processed: 0, remaining: summary.total, attention: summary.attention }
@@ -454,6 +464,7 @@ async function flushQueueLocked(): Promise<FlushResult> {
   for (const queued of queue) {
     // Reload before every network send: the previous request may have taken
     // us past the absolute deadline, or an operator may have discarded it.
+    assertSession()
     const item = loadQueue().find((candidate) => candidate.id === queued.id)
     if (!item || item.state === 'attention' || retentionBlock(item, Date.now())) continue
 
@@ -464,10 +475,12 @@ async function flushQueueLocked(): Promise<FlushResult> {
         headers: item.headers,
       })
 
+      assertSession()
       const current = loadQueue().filter((x) => x.id !== item.id)
       saveQueue(current)
       processed += 1
     } catch (e: unknown) {
+      assertSession()
       const msg = errorMessage(e)
       if (isPermanentQueueError(e)) {
         const current = loadQueue()

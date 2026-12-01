@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APIError, apiJson, errorMessage, runAuthTransition } from '../lib/api'
 import { clearCashSessionId, clearScopedStorage, clearToken, getToken, hasUsableAccessToken, setToken, tokenScope } from '../lib/auth'
-import { getLegacyQueueCount, getQueueSummary, hasPendingOfflineQueueLockRequests, withOfflineQueueLock } from '../lib/offlineQueue'
+import { getLegacyQueueCount, getQueueSummary, withIdleOfflineQueueLock, withOfflineQueueLock } from '../lib/offlineQueue'
 import { useInstallApp } from '../lib/installApp'
 import { APP_BRAND_NAME } from '../lib/brand'
 
@@ -129,10 +129,7 @@ export default function Layout() {
     setTenantSwitchError('')
     setSwitchingTenant(true)
     try {
-      const switched = await withOfflineQueueLock(async () => {
-        if (await hasPendingOfflineQueueLockRequests()) {
-          throw new Error('A troca está bloqueada: há uma atualização da fila pendente em outra aba. Aguarde a conclusão e tente novamente.')
-        }
+      const switched = await withIdleOfflineQueueLock(async () => {
         const legacy = getLegacyQueueCount()
         const queued = getQueueSummary().total
         if (legacy > 0 || queued > 0) {
@@ -157,7 +154,7 @@ export default function Layout() {
           clearScopedStorage(PRODUCTS_CACHE_NAMESPACE)
           return result
         }, 'switch')
-      }, true)
+      })
 
       setMe(null)
       navigate('/home', { replace: true })
@@ -313,7 +310,7 @@ export default function Layout() {
             ) : null}
           </nav>
         </aside>
-        <main id="conteudo-principal" tabIndex={-1} className="min-w-0">
+        <main id="conteudo-principal" tabIndex={-1} className="min-w-0" inert={switchingTenant}>
           <div className={isPDV
             ? 'min-w-0'
             : 'min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6'}>

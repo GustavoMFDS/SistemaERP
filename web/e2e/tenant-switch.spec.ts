@@ -24,7 +24,7 @@ function pendingOfflineQueueLockClientIDs(page: Page): Promise<string[]> {
   })
 }
 
-async function installAuthMocks(context: BrowserContext) {
+async function installAuthMocks(context: BrowserContext, waitForSwitch?: () => Promise<void>) {
   const state = { switchCalls: 0 }
   const initialClaims = {
     sub: 'e2e-user', tenant_id: sourceTenantID,
@@ -79,6 +79,7 @@ async function installAuthMocks(context: BrowserContext) {
     }
     if (path === '/api/v1/auth/switch-tenant') {
       state.switchCalls += 1
+      await waitForSwitch?.()
       const body = request.postDataJSON() as { target_tenant_id?: string }
       const access = request.headers().authorization?.replace(/^Bearer\s+/i, '') ?? ''
       const claims = decodeClaims(access)
@@ -245,11 +246,8 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
   page.on('dialog', (dialog) => dialog.accept())
   await page.getByLabel('Selecionar empresa').selectOption(destinationTenantID)
   await page.getByRole('button', { name: 'Trocar' }).click()
-  await expect(page.getByRole('button', { name: 'Trocando…' })).toBeVisible()
-  await expect.poll(async () => (await pendingOfflineQueueLockClientIDs(page)).length).toBe(2)
-  const pendingClientIDs = await pendingOfflineQueueLockClientIDs(page)
-  expect(pendingClientIDs).toContain(holdClientID)
-  expect(pendingClientIDs.some((clientID) => clientID !== holdClientID)).toBe(true)
+  await expect(page.getByRole('alert')).toContainText('operação da fila em andamento')
+  expect(state.switchCalls).toBe(0)
 
   await writer.evaluate(() => {
     const state = window as Window & { __queueHoldRelease?: () => void }
@@ -259,12 +257,12 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
     const state = window as Window & { __queueMutation?: Promise<string> }
     return state.__queueMutation
   })
-  const [writerQueueCount, switcherQueueCount] = await Promise.all([
-    writer.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount()),
-    page.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount()),
-  ])
+  // A retry must also reject the persisted item after the writer releases the lock.
+  await page.getByRole('button', { name: 'Trocar' }).click()
+  await expect(page.getByRole('alert')).toContainText('1 registro(s) na fila atual')
+  const writerQueueCount = await writer.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount())
+  const switcherQueueCount = await page.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount())
   console.log(`[tenant-switch queue] writer=${writerQueueCount} switcher=${switcherQueueCount} switchCalls=${state.switchCalls}`)
-  await expect(page.getByRole('alert')).toContainText('fila')
   expect(writerQueueCount).toBe(1)
   expect(switcherQueueCount).toBe(1)
   expect(state.switchCalls).toBe(0)
@@ -274,6 +272,35 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
     await queue.discardQueueItem(id)
   }, queuedID)
   await writer.close()
+})
+
+test('a queued source sale stays out of the destination when a switch finishes first', async ({ page, context }) => {
+  let finishSwitch!: () => void
+  const responseGate = new Promise<void>((resolve) => { finishSwitch = resolve })
+  const state = await installAuthMocks(context, () => responseGate)
+  await login(page)
+  page.on('dialog', (dialog) => dialog.accept())
+  await page.getByLabel('Selecionar empresa').selectOption(destinationTenantID)
+  await page.getByRole('button', { name: 'Trocar' }).click()
+  await expect.poll(() => state.switchCalls).toBe(1)
+
+  const sale = page.evaluate(async () => {
+    const queue = await import('/src/lib/offlineQueue.ts')
+    try {
+      await queue.enqueueRequest({ method: 'POST', path: '/api/v1/sales', body: { cash_session_id: 'source-cash' } })
+      return 'saved'
+    } catch (error) {
+      return String(error)
+    }
+  })
+  try {
+    await expect.poll(async () => (await pendingOfflineQueueLockClientIDs(page)).length).toBe(1)
+  } finally {
+    finishSwitch()
+  }
+  expect(await sale).toContain('A sessão mudou')
+  await expect(page.getByLabel('Empresa ativa')).toContainText('Empresa Destino')
+  expect(await page.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount())).toBe(0)
 })
 
 test('refresh backend outage leaves current access state intact', async ({ page, context }) => {
