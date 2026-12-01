@@ -2,9 +2,12 @@
 
 **Status: BLOCKED — NOT READY FOR FINAL VM VALIDATION**
 
-This handoff records the local candidate and the evidence available on
-2026-12-01. The manual Windows VM validation has not been run. The candidate
-has no PR or current-head CI yet, so it is not approved for installation.
+This handoff records the published candidate and the evidence available on
+2026-12-01. Draft PR #275 is open on the published branch. Automated gates for
+the candidate code SHA below passed after a failed-job-only E2E retry; details
+and the first-attempt failure are recorded here. Manual Windows VM validation
+has not been run and remains separate owner homologation. CI artifacts are
+temporary evidence and are not approved for a manual install.
 
 ## Candidate identification
 
@@ -13,14 +16,14 @@ has no PR or current-head CI yet, so it is not approved for installation.
 | Repository | [`GustavoMFDS/SistemaERP`](https://github.com/GustavoMFDS/SistemaERP) |
 | Integration branch | `codex/integration-212-215-20261101` |
 | Local candidate branch | `codex/pr270-multicompany-final-20261201` |
-| Candidate code SHA tested locally | `2ba5e18203e6a407f565642f6a4134869e1924ee` |
+| Published candidate code SHA validated by current-head gates | `588f0bc85087cb83bce180113f5bd9f89cd16c08` |
 | Existing auth candidate preserved | `agent/pr270-session-auth-wiring-local-20261201` at `467c505b9c8e878fe5bfb2c85f914bcd11de86eb` is an ancestor of this candidate. |
 | Playwright tenant-switch spec SHA tested locally | `253c544c` |
 | Playwright cross-engine selection SHA | `2605ca87` |
 | Foundation base | `2601ec3e0026fae9016d07fabdff8798bac2c650` |
-| Candidate PR | Not created; publication is blocked pending direct user approval |
+| Candidate PR | [#275 — secure multi-company session switch](https://github.com/GustavoMFDS/SistemaERP/pull/275), open draft; base `codex/integration-212-215-20261101`. |
 | Application version | `APP_VERSION` defaults to `dev`; release version not assigned |
-| Installer/package | No candidate artifact produced; SHA-256 unavailable |
+| CI installer artifact | Windows Setup run [46684844450](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46684844450) produced `esterium-vm-lab-installer` (artifact archive SHA-256 `909dd717d2a191c009cc6b93977e97eb00363601ce9c0058f9a5dbf8c4a22f21`, expires 2026-12-08). This identifies the GitHub artifact archive, not the contained installer. Independent provenance and package signature/hash checks are still required before any manual VM install. |
 | Main branch | Untouched |
 
 PRs already integrated into the Foundation:
@@ -29,7 +32,7 @@ PRs already integrated into the Foundation:
 - [#274 — bounded Garnet diagnostics](https://github.com/GustavoMFDS/SistemaERP/pull/274), merge commit `b2032caf4fa894a1e3dc1e934805241f1daa16fa`.
 - [#272 — atomic independent session store](https://github.com/GustavoMFDS/SistemaERP/pull/272), merge commit `2601ec3e0026fae9016d07fabdff8798bac2c650`.
 
-The local candidate adds session authentication wiring, explicit tenant
+The published candidate adds session authentication wiring, explicit tenant
 switching, cookie rotation, browser coordination, queue protection, and
 per-company cash-context checks on top of that Foundation.
 
@@ -42,31 +45,35 @@ per-company cash-context checks on top of that Foundation.
 
 These results validate the Foundation SHA above, not the local candidate.
 
-### Local candidate code SHA `2ba5e182`
+### Published candidate code SHA `588f0bc8`
+
+- [CI run 46684843837](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46684843837): all 21 jobs succeeded after retrying only the failed job. This includes backend, frontend, security, disposable PostgreSQL/Redis integration, and E2E.
+- `E2E disposable run 1` passed with 229 tests and 6 skips. The first `E2E disposable run 2` attempt failed WebKit test `tenant switch rechecks a queue mutation waiting in another tab` because the expected queue alert was absent; 228 tests passed and 6 were skipped. The failed-job-only retry passed with 229 tests and 6 skips. The inconsistent outcome remains unexplained; no application or test change was made for the retry.
+- [Windows Setup run 46684844450](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46684844450): 6 passed, 4 skipped. EDB first install, ZIP first install, integrated ZIP preview, app-update verification, and the aggregate OSS component gate passed. Skipped: `postgresql-oss-binaries-smoke`, `garnet-oss-real-tls-aof-smoke`, `postgres-oss-tls-schema-smoke`, and `unsigned-real-readonly-plan`.
+- The real PostgreSQL/Redis auth lifecycle passed in CI. Security reported zero npm audit vulnerabilities. These workflow results validate candidate code SHA `588f0bc8`, not the separate manual Windows VM procedure below.
+
+### Earlier local validation code SHA `2ba5e182`
 
 | Check | Result | Scope / limit |
 |---|---|---|
 | `go test ./...` | Pass | Full Go unit/package suite. |
-| `go vet ./...` | Pass | Current local candidate code SHA. |
-| `go test -tags=integration -v ./tests/integration/...` | Compiled; fixture skipped | No disposable PostgreSQL/Redis pair was available. Docker client 29.4.0 could not connect to its Linux engine; installed `redis-server.exe` failed to start with a Windows DLL relocation error. The native Garnet smoke is restricted to disposable hosted Windows CI, and its pinned .NET 10.0.14 runtime/Garnet bundle is not staged locally. The PostgreSQL/Redis auth lifecycle and HTTP-route scenario did not execute. |
+| `go vet ./...` | Pass | Earlier local candidate code SHA shown in this section. |
+| `go test -tags=integration -v ./tests/integration/...` | Compiled; fixture skipped | No disposable PostgreSQL/Redis pair was available. Docker client 29.4.0 could not connect to its Linux engine; installed `redis-server.exe` failed to start with a Windows DLL relocation error. The native Garnet smoke is restricted to disposable hosted Windows CI, and its pinned .NET 10.0.14 runtime/Garnet bundle is not staged locally. The PostgreSQL/Redis auth lifecycle and HTTP-route scenario did not execute locally; they passed in current-head CI above. |
 | `npm run build` | Pass | Production Vite build. |
 | `npm run lint` | Pass with one warning | Zero errors; existing `PDVPage.tsx:434` hook dependency warning for `refreshCashSession`. |
 | Chromium, Firefox, and WebKit `tenant-switch.spec.ts` | 6/6 per engine (18/18 total) | Local Playwright using mocked API routes; covers switch/return, permission view, cash-key isolation, stale tab, queue guard with a queued cross-tab mutation, refresh/switch outages, and no-Web-Locks fail-closed behavior. It is not backend E2E evidence. |
-| Current-head GitHub CI / EDB / ZIP / OSS | Not run | The candidate branch has not been published and has no PR. |
-| Manual Windows VM | Not run | Reserved for the project owner and separate homologation. |
-
-Do not treat the current Foundation workflow results as validation of the
-unpublished candidate. Candidate CI must run on its exact published head after
-the publication block is resolved.
+The earlier local checks above are not evidence for the published code SHA.
+The current-head CI and Windows Setup results above validate that candidate
+code SHA, but do not replace the manual Windows VM homologation.
 
 ## Open risks and issues
 
-- [Issue #270](https://github.com/GustavoMFDS/SistemaERP/issues/270) remains open until candidate gates and final homologation obligations are satisfied.
-- [Issue #273](https://github.com/GustavoMFDS/SistemaERP/issues/273) remains open. Diagnostics and current Foundation checks passed, but the Garnet deadline root cause is still unknown. Do not claim it is fixed.
-- No candidate EDB/ZIP setup, application-update, service recovery, backup, or restore result exists.
+- [Issue #270](https://github.com/GustavoMFDS/SistemaERP/issues/270) remains open. Candidate gates passed; final manual homologation obligations remain.
+- [Issue #273](https://github.com/GustavoMFDS/SistemaERP/issues/273) remains open. EDB/ZIP first-install and update gates passed on the current candidate, but the earlier Garnet deadline root cause is still unknown. Do not claim it is fixed.
+- No owner-run Windows VM setup, service recovery, backup, or restore result exists. Automated EDB/ZIP and app-update checks do not substitute for that homologation.
 - No local PostgreSQL/Redis runtime validation was possible: Docker engine was unavailable, the installed Redis executable failed before startup with a Windows DLL relocation error, and no pinned Garnet bundle was staged. The tagged fixture compiled but skipped; do not treat that as integration evidence.
-- Firefox and WebKit passed locally for the tenant-switch browser spec; candidate CI must still validate the exact published head across its supported-browser jobs.
-- The current local candidate head has no review or required-check decision.
+- The failed first E2E2 WebKit attempt and successful retry show an inconsistent result for the cross-tab queue-guard test. Its root cause remains unknown; keep the behavior under review rather than treating one retry as a code fix.
+- PR #275 remains a draft; no review or merge decision exists.
 - Old JWTs without session family/generation claims require an explicit login. Do not mix old and new backend replicas during rollout. Preserve offline sales and cash state through an upgrade; never clear or replay them to recover authentication.
 
 ## Windows VM preparation
