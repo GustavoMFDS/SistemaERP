@@ -142,6 +142,9 @@ func (r *CashRepo) GetSession(ctx context.Context, tx db.DBTX, tenantID string, 
 	`, tenantID, sessionID).
 		Scan(&s.ID, &s.RegisterID, &s.OpenedByUserID, &s.Status, &openingRaw)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return s, common.ErrNotFound
+		}
 		return s, err
 	}
 	opening, err := platform.ParseMoney(openingRaw)

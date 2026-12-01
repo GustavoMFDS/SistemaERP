@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -86,7 +87,13 @@ func (s *CashService) CurrentSessionWithExpectedCash(ctx context.Context, tenant
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	session, err = s.cash.GetSession(ctx, tx, tenantID, session.ID)
-	if err != nil || session.Status != "open" {
+	if err != nil {
+		if errors.Is(err, common.ErrNotFound) {
+			return sales.CashSession{}, 0, common.ErrCashSessionClosed
+		}
+		return sales.CashSession{}, 0, err
+	}
+	if session.Status != "open" {
 		return sales.CashSession{}, 0, common.ErrCashSessionClosed
 	}
 	expected, err := s.expectedByMethod(ctx, tx, tenantID, session)
