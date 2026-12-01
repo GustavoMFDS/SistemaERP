@@ -54,3 +54,5 @@ scope isolation, atomic four-caller generation transition, stale revoke rejectio
 current revocation and independent-family preservation. It uses bounded synthetic
 keys only, retains all prior security checks and emits only allowlisted diagnostics.
 Real Redis and native Garnet evidence are still required for this candidate.
+
+Browser candidate: request retry and late successful response checks compare tenant/user/family/generation. Legacy-to-new credentials cannot replay an old request. Cash and offline storage keys remain tenant/user scoped. Tests cover same-family refresh, changed family/generation, legacy upgrade and late permission responses; full real-backend migration and offline recovery remain required. No switch endpoint is enabled.

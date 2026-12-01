@@ -78,6 +78,21 @@ function buildUrl(path: string): string {
   return `${baseUrl()}${normalized}`
 }
 
+// Do not deliver a successful old-session response to a replacement session.
+// This also protects permission reads and local download/print side effects.
+function assertResponseSession(original: string): void {
+  if (!original) return
+  syncSessionChange()
+  const scope = tokenScope(original)
+  if (!scope || tokenScope(getToken()) !== scope) {
+    throw new Error('Session changed while request was in flight')
+  }
+}
+
+function isCookieTransition(path: string): boolean {
+  return /\/api\/v1\/auth\/(?:login|refresh|logout)(?:[?#]|$)/.test(path)
+}
+
 export async function apiJson<T>(
   path: string,
   init: Omit<RequestInit, 'body'> & { body?: unknown } = {},
@@ -129,11 +144,14 @@ async function apiJsonInternal<T>(
 
   const ct = res.headers.get('content-type') ?? ''
   if (ct.includes('application/json')) {
-    return (await res.json()) as T
+    const value = (await res.json()) as T
+    if (!isCookieTransition(path)) assertResponseSession(token)
+    return value
   }
 
   // Fallback: backend sometimes returns plain text
   const text = await res.text()
+  if (!isCookieTransition(path)) assertResponseSession(token)
   return text as unknown as T
 }
 
@@ -148,6 +166,7 @@ export function refreshAccessToken(): Promise<boolean> {
 }
 
 async function refreshForRetry(original: string): Promise<boolean> {
+  syncSessionChange()
   const scope = tokenScope(original)
   if (!scope || tokenScope(getToken()) !== scope) return false
   if (getToken() !== original && hasUsableAccessToken()) return true
@@ -214,6 +233,7 @@ async function apiDownloadInternal(
   }
 
   const blob = await res.blob()
+  assertResponseSession(token)
   const url = URL.createObjectURL(new Blob([blob], { type: mime }))
   try {
     const a = document.createElement('a')
@@ -267,6 +287,7 @@ async function apiOpenPrintableInternal(
   }
 
   const blob = await res.blob()
+  assertResponseSession(token)
   const url = URL.createObjectURL(new Blob([blob], { type: 'text/html' }))
   if (autoPrint) {
     // A single user click opens the popup. When the authorized DANFE HTML
