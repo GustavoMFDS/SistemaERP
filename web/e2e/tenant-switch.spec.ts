@@ -184,6 +184,70 @@ test('tenant switch is blocked by pending, attention, and legacy queue records',
   }, queuedIDs)
 })
 
+test('tenant switch rechecks a queue mutation waiting in another tab', async ({ page, context }) => {
+  const state = await installAuthMocks(context)
+  await login(page)
+  const accessToken = await page.evaluate(async () => (await import('/src/lib/auth.ts')).getToken())
+  const writer = await context.newPage()
+  await writer.goto('/login')
+  await writer.evaluate(async (token) => {
+    const auth = await import('/src/lib/auth.ts')
+    auth.setToken(token)
+  }, accessToken)
+
+  await writer.evaluate(async () => {
+    const queue = await import('/src/lib/offlineQueue.ts')
+    const state = window as Window & {
+      __queueHoldRelease?: () => void
+      __queueHoldReady?: () => void
+      __queueHold?: Promise<void>
+    }
+    let signalReady!: () => void
+    const ready = new Promise<void>((resolve) => { signalReady = resolve })
+    state.__queueHold = queue.withOfflineQueueLock(async () => {
+      localStorage.setItem('e2e:queue-lock-ready', 'held')
+      state.__queueHoldReady?.()
+      await new Promise<void>((resolve) => { state.__queueHoldRelease = resolve })
+    })
+    state.__queueHoldReady = signalReady
+    await ready
+  })
+
+  const pendingMutation = await writer.evaluate(async () => {
+    const queue = await import('/src/lib/offlineQueue.ts')
+    const state = window as Window & { __queueMutation?: Promise<string> }
+    state.__queueMutation = queue.enqueueRequest({
+      method: 'POST', path: '/api/v1/sales',
+      body: { cash_session_id: 'cross-tab-guard-cash', items: [], payments: [] },
+    })
+    return true
+  })
+  expect(pendingMutation).toBe(true)
+
+  page.on('dialog', (dialog) => dialog.accept())
+  await page.getByLabel('Selecionar empresa').selectOption(destinationTenantID)
+  await page.getByRole('button', { name: 'Trocar' }).click()
+  await expect(page.getByRole('button', { name: 'Trocando…' })).toBeVisible()
+  expect(state.switchCalls).toBe(0)
+
+  await writer.evaluate(() => {
+    const state = window as Window & { __queueHoldRelease?: () => void }
+    state.__queueHoldRelease?.()
+  })
+  const queuedID = await writer.evaluate(async () => {
+    const state = window as Window & { __queueMutation?: Promise<string> }
+    return state.__queueMutation
+  })
+  await expect(page.getByRole('alert')).toContainText('1 registro(s) na fila atual')
+  expect(state.switchCalls).toBe(0)
+
+  await writer.evaluate(async (id) => {
+    const queue = await import('/src/lib/offlineQueue.ts')
+    await queue.discardQueueItem(id)
+  }, queuedID)
+  await writer.close()
+})
+
 test('refresh backend outage leaves current access state intact', async ({ page, context }) => {
   await installAuthMocks(context)
   await login(page)
@@ -202,6 +266,23 @@ test('refresh backend outage leaves current access state intact', async ({ page,
     return auth.getToken() === before
   })
   expect(preserved).toBe(true)
+})
+
+test('switch backend outage leaves current access state intact', async ({ page, context }) => {
+  const state = await installAuthMocks(context)
+  await login(page)
+  const before = await page.evaluate(async () => (await import('/src/lib/auth.ts')).getToken())
+  await context.route('**/api/v1/auth/switch-tenant', async (route) => {
+    await route.fulfill({ status: 503, contentType: 'application/json', body: '{"message":"unavailable"}' })
+  })
+
+  page.on('dialog', (dialog) => dialog.accept())
+  await page.getByLabel('Selecionar empresa').selectOption(destinationTenantID)
+  await page.getByRole('button', { name: 'Trocar' }).click()
+  await expect(page.getByRole('alert')).toContainText('unavailable')
+  const after = await page.evaluate(async () => (await import('/src/lib/auth.ts')).getToken())
+  expect(after).toBe(before)
+  expect(state.switchCalls).toBe(0)
 })
 
 test('tenant switch fails closed when cross-tab locks are unavailable', async ({ page, context }) => {
