@@ -37,7 +37,7 @@ per-company cash-context checks on top of that Foundation.
 ### Current Foundation SHA `2601ec3e`
 
 - [CI run 46573227390](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46573227390): 21/21 jobs passed. This includes the disposable integration and E2E jobs, native Garnet AOF recovery, and Windows EDB smoke coverage.
-- [Windows Setup run 46573227458](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46573227458): 6 passed, 4 skipped. EDB first install, ZIP first install, ZIP preview, app-update verification, and aggregate OSS component gate passed. Skipped: three optional OSS binary smoke jobs and the unsigned read-only plan.
+- [Windows Setup run 46573227458](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46573227458): 6 passed, 4 skipped. EDB first install, ZIP first install, ZIP preview, app-update verification, and aggregate OSS component gate passed. Skipped: `postgresql-oss-binaries-smoke`, `garnet-oss-real-tls-aof-smoke`, `postgres-oss-tls-schema-smoke`, and `unsigned-real-readonly-plan`.
 
 These results validate the Foundation SHA above, not the local candidate.
 
@@ -47,7 +47,7 @@ These results validate the Foundation SHA above, not the local candidate.
 |---|---|---|
 | `go test ./...` | Pass | Full Go unit/package suite. |
 | `go vet ./...` | Pass | Current local candidate code SHA. |
-| `go test -tags=integration -v ./tests/integration/...` | Compiled; fixture skipped | No disposable auth PostgreSQL/Redis environment was configured. The new real PostgreSQL/Redis lifecycle and HTTP-route scenario did not execute locally. |
+| `go test -tags=integration -v ./tests/integration/...` | Compiled; fixture skipped | No disposable PostgreSQL/Redis pair was available. Docker client 29.4.0 could not connect to its Linux engine; installed `redis-server.exe` failed to start with a Windows DLL relocation error. The native Garnet smoke is restricted to disposable hosted Windows CI, and its pinned .NET 10.0.14 runtime/Garnet bundle is not staged locally. The PostgreSQL/Redis auth lifecycle and HTTP-route scenario did not execute. |
 | `npm run build` | Pass | Production Vite build. |
 | `npm run lint` | Pass with one warning | Zero errors; existing `PDVPage.tsx:434` hook dependency warning for `refreshCashSession`. |
 | Chromium, Firefox, and WebKit `tenant-switch.spec.ts` | 6/6 per engine (18/18 total) | Local Playwright using mocked API routes; covers switch/return, permission view, cash-key isolation, stale tab, queue guard with a queued cross-tab mutation, refresh/switch outages, and no-Web-Locks fail-closed behavior. It is not backend E2E evidence. |
@@ -63,8 +63,8 @@ the publication block is resolved.
 - [Issue #270](https://github.com/GustavoMFDS/SistemaERP/issues/270) remains open until candidate gates and final homologation obligations are satisfied.
 - [Issue #273](https://github.com/GustavoMFDS/SistemaERP/issues/273) remains open. Diagnostics and current Foundation checks passed, but the Garnet deadline root cause is still unknown. Do not claim it is fixed.
 - No candidate EDB/ZIP setup, application-update, service recovery, backup, or restore result exists.
-- No local PostgreSQL/Redis runtime validation was possible; the tagged integration fixture compiled but skipped.
-- No Firefox/WebKit run was recorded locally. Use the supported-browser jobs in candidate CI.
+- No local PostgreSQL/Redis runtime validation was possible: Docker engine was unavailable, the installed Redis executable failed before startup with a Windows DLL relocation error, and no pinned Garnet bundle was staged. The tagged fixture compiled but skipped; do not treat that as integration evidence.
+- Firefox and WebKit passed locally for the tenant-switch browser spec; candidate CI must still validate the exact published head across its supported-browser jobs.
 - The current local candidate head has no review or required-check decision.
 - Old JWTs without session family/generation claims require an explicit login. Do not mix old and new backend replicas during rollout. Preserve offline sales and cash state through an upgrade; never clear or replay them to recover authentication.
 
