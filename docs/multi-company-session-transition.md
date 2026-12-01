@@ -45,6 +45,12 @@ Migration: JWTs without sid and session_gen are rejected, requiring explicit re-
 Do not combine old/new server replicas during rollout; validate upgrade/recovery and
 preservation of pending offline work before a release. No database migration or
 automatic offline replay/discard/closure is introduced. The legacy refresh-store
-startup/recovery checks remain; extend the production startup gate to validate the
+startup/recovery checks remain; the local candidate extends the production startup gate to validate the
 new family operations before admission of this candidate. Real integration/E2E and
 installer/upgrade checks are required; local compilation is not release evidence.
+
+The added startup and dependency-preflight gate checks create, duplicate rejection,
+scope isolation, atomic four-caller generation transition, stale revoke rejection,
+current revocation and independent-family preservation. It uses bounded synthetic
+keys only, retains all prior security checks and emits only allowlisted diagnostics.
+Real Redis and native Garnet evidence are still required for this candidate.

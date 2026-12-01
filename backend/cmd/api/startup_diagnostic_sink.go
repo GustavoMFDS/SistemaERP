@@ -20,7 +20,7 @@ func redisStartupDiagnosticMessage(stage app.StartupStage, substage, reason stri
 		return ""
 	}
 	switch substage {
-	case "backend", "refresh-persistence", "refresh-user-isolation", "refresh-atomic-consume", "rate-limit-atomic":
+	case "backend", "refresh-persistence", "refresh-user-isolation", "refresh-atomic-consume", "rate-limit-atomic", "session-family-create", "session-family-scope", "session-family-transition", "session-family-revoke":
 	default:
 		substage, reason = "unclassified", "unclassified"
 	}

@@ -180,6 +180,10 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 		}
 		throttle(false)
 		verifySessionFamilyRecovery(t, client, phase, id)
+		if err := verifyRedisSessionFamilies(context.Background(), client); err != nil {
+			stage, reason := RedisSecurityDiagnostic(err)
+			t.Fatalf("native session family startup contract failed: stage=%q reason=%q", stage, reason)
+		}
 		return
 	}
 
