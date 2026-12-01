@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +48,7 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 	client := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1})
 	defer client.Close()
 	var user, singleTenantUser, tenant, destinationTenant string
+	var roleIDs []string
 	email := uuid.NewString() + "@example.invalid"
 	password := "synthetic-auth-fixture-" + uuid.NewString()
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
@@ -65,6 +67,11 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 		}
 		if err := authinfra.NewRefreshTokenStore(client).Revoke(c, legacyID); err != nil {
 			t.Error("legacy fixture cleanup failed")
+		}
+		for _, roleID := range roleIDs {
+			if _, err := db.Exec(c, "DELETE FROM roles WHERE id=$1", roleID); err != nil {
+				t.Error("fixture role cleanup failed")
+			}
 		}
 		if user != "" {
 			if _, err := db.Exec(c, "DELETE FROM user_tenants WHERE user_id=$1", user); err != nil {
@@ -107,6 +114,31 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO user_tenants(user_id,tenant_id,active) VALUES($1,$2,true)", user, destinationTenant); err != nil {
 		t.Fatal("create synthetic destination membership", err)
+	}
+	sourceRoleName := "Session auth source " + uuid.NewString()
+	destinationRoleName := "Session auth destination " + uuid.NewString()
+	for _, binding := range []struct {
+		roleName   string
+		tenantID   string
+		permission string
+	}{
+		{roleName: sourceRoleName, tenantID: tenant, permission: "sale:write"},
+		{roleName: destinationRoleName, tenantID: destinationTenant, permission: "invoice:read"},
+	} {
+		var roleID, permissionID string
+		if err := db.QueryRow(ctx, "INSERT INTO roles(name,description) VALUES($1,'auth integration fixture') RETURNING id::text", binding.roleName).Scan(&roleID); err != nil {
+			t.Fatal("create synthetic role", err)
+		}
+		roleIDs = append(roleIDs, roleID)
+		if err := db.QueryRow(ctx, "SELECT id::text FROM permissions WHERE code=$1", binding.permission).Scan(&permissionID); err != nil {
+			t.Fatalf("find seeded permission %s: %v", binding.permission, err)
+		}
+		if _, err := db.Exec(ctx, "INSERT INTO role_permissions(role_id,permission_id) VALUES($1,$2)", roleID, permissionID); err != nil {
+			t.Fatal("assign synthetic role permission", err)
+		}
+		if _, err := db.Exec(ctx, "INSERT INTO user_tenant_roles(user_id,tenant_id,role_id) VALUES($1,$2,$3)", user, binding.tenantID, roleID); err != nil {
+			t.Fatal("assign tenant-scoped role", err)
+		}
 	}
 	singleTenantEmail := uuid.NewString() + "@example.invalid"
 	if err := db.QueryRow(ctx, "INSERT INTO users(email,name,password_hash,active) VALUES($1,'Single tenant CI',$2,true) RETURNING id::text", singleTenantEmail, string(hash)).Scan(&singleTenantUser); err != nil {
@@ -345,17 +377,28 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 		}
 		return httpSession{access: response.AccessToken, cookie: cookies[0]}
 	}
-	readMe := func(access string) (int, string) {
+	type userContext struct {
+		TenantID    string   `json:"tenant_id"`
+		Roles       []string `json:"roles"`
+		Permissions []string `json:"permissions"`
+	}
+	readMe := func(access string) (int, userContext) {
 		t.Helper()
 		rec := callAPI(http.MethodGet, "/api/v1/auth/me", "", access, nil)
-		var me struct {
-			TenantID string `json:"tenant_id"`
-		}
+		var me userContext
 		_ = json.Unmarshal(rec.Body.Bytes(), &me)
-		return rec.Code, me.TenantID
+		return rec.Code, me
+	}
+	assertTenantContext := func(access, wantTenant, wantRole, wantPermission, forbiddenPermission string) {
+		t.Helper()
+		status, me := readMe(access)
+		if status != http.StatusOK || me.TenantID != wantTenant || !slices.Contains(me.Roles, wantRole) || !slices.Contains(me.Permissions, wantPermission) || slices.Contains(me.Permissions, forbiddenPermission) {
+			t.Fatalf("/auth/me context mismatch: status=%d context=%+v want tenant=%q role=%q permission=%q without=%q", status, me, wantTenant, wantRole, wantPermission, forbiddenPermission)
+		}
 	}
 	primary, independent := loginHTTP(email), loginHTTP(email)
 	single := loginHTTP(singleTenantEmail)
+	assertTenantContext(primary.access, tenant, sourceRoleName, "sale:write", "invoice:read")
 	tenantsResponse := callAPI(http.MethodGet, "/api/v1/auth/tenants", "", single.access, nil)
 	var tenantList struct {
 		Items []struct {
@@ -370,27 +413,40 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 	}
 	primarySourceAccess := primary.access
 	primary = switchHTTP(primary, destinationTenant)
-	if status, got := readMe(primary.access); status != http.StatusOK || got != destinationTenant {
-		t.Fatalf("destination /auth/me status=%d tenant=%q", status, got)
-	}
+	assertTenantContext(primary.access, destinationTenant, destinationRoleName, "invoice:read", "sale:write")
 	if status, _ := readMe(primarySourceAccess); status != http.StatusUnauthorized {
 		t.Fatalf("pre-switch HTTP bearer status=%d, want 401", status)
 	}
-	if status, got := readMe(independent.access); status != http.StatusOK || got != tenant {
-		t.Fatalf("independent HTTP session changed by switch: status=%d tenant=%q", status, got)
+	if _, err := db.Exec(ctx, `
+		DELETE FROM role_permissions
+		WHERE role_id=(SELECT id FROM roles WHERE name=$1)
+		  AND permission_id=(SELECT id FROM permissions WHERE code='sale:write')
+	`, sourceRoleName); err != nil {
+		t.Fatal("revoke source permission", err)
 	}
+	if _, err := db.Exec(ctx, `
+		INSERT INTO role_permissions(role_id,permission_id)
+		SELECT r.id,p.id FROM roles r CROSS JOIN permissions p
+		WHERE r.name=$1 AND p.code='sale:read'
+	`, sourceRoleName); err != nil {
+		t.Fatal("grant updated source permission", err)
+	}
+	assertTenantContext(independent.access, tenant, sourceRoleName, "sale:read", "invoice:read")
+	sourceForBlockedSwitch := switchHTTP(primary, tenant)
+	primary = sourceForBlockedSwitch
+	assertTenantContext(primary.access, tenant, sourceRoleName, "sale:read", "invoice:read")
 	if _, err := db.Exec(ctx, "UPDATE user_tenants SET active=false WHERE user_id=$1 AND tenant_id=$2", user, destinationTenant); err != nil {
 		t.Fatal("suspend destination membership", err)
 	}
-	sourceForBlockedSwitch := switchHTTP(primary, tenant)
-	primary = sourceForBlockedSwitch
 	if denied := callAPI(http.MethodPost, "/api/v1/auth/switch-tenant", fmt.Sprintf(`{"target_tenant_id":%q}`, destinationTenant), primary.access, primary.cookie); denied.Code != http.StatusForbidden || len(denied.Result().Cookies()) != 0 {
 		t.Fatalf("suspended destination switch status=%d cookies=%v body=%s", denied.Code, denied.Result().Cookies(), denied.Body.String())
 	}
 	if _, err := db.Exec(ctx, "UPDATE user_tenants SET active=true WHERE user_id=$1 AND tenant_id=$2", user, destinationTenant); err != nil {
 		t.Fatal("restore destination membership", err)
 	}
-	if status, got := readMe(primary.access); status != http.StatusOK || got != tenant {
-		t.Fatalf("rejected switch changed the active session: status=%d tenant=%q", status, got)
-	}
+	assertTenantContext(primary.access, tenant, sourceRoleName, "sale:read", "invoice:read")
+	primary = switchHTTP(primary, destinationTenant)
+	assertTenantContext(primary.access, destinationTenant, destinationRoleName, "invoice:read", "sale:write")
+	primary = switchHTTP(primary, tenant)
+	assertTenantContext(primary.access, tenant, sourceRoleName, "sale:read", "invoice:read")
 }
