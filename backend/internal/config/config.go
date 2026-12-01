@@ -45,6 +45,7 @@ type Config struct {
 	RateLimitLoginIPID                int
 	RateLimitRefresh                  int
 	RateLimitLogout                   int
+	RateLimitTenantSwitch             int
 	RateLimitSales                    int
 	RateLimitFiscal                   int
 	FiscalProvider                    string
@@ -128,6 +129,7 @@ func LoadFromEnv() (Config, error) {
 		RateLimitLoginIPID:                getEnvInt("RATE_LIMIT_LOGIN_IP_IDENTIFIER_PER_MINUTE", 5),
 		RateLimitRefresh:                  getEnvInt("RATE_LIMIT_REFRESH_PER_MINUTE", 30),
 		RateLimitLogout:                   getEnvInt("RATE_LIMIT_LOGOUT_PER_MINUTE", 30),
+		RateLimitTenantSwitch:             getEnvInt("RATE_LIMIT_TENANT_SWITCH_PER_MINUTE", 10),
 		RateLimitSales:                    getEnvInt("RATE_LIMIT_SALES_PER_MINUTE", 60),
 		RateLimitFiscal:                   getEnvInt("RATE_LIMIT_FISCAL_PER_MINUTE", 20),
 		FiscalProvider:                    strings.ToLower(strings.TrimSpace(getEnv("FISCAL_PROVIDER", "mvp"))),
@@ -243,7 +245,7 @@ func (c Config) Validate() error {
 	if c.IsProdLike() && getEnvBool("ALLOW_DEMO_SEED", false) {
 		errs = append(errs, "ALLOW_DEMO_SEED must not be enabled in staging/prod")
 	}
-	if c.RateLimitLogin < 0 || c.RateLimitLoginID < 0 || c.RateLimitLoginIPID < 0 || c.RateLimitRefresh < 0 || c.RateLimitLogout < 0 || c.RateLimitSales < 0 || c.RateLimitFiscal < 0 {
+	if c.RateLimitLogin < 0 || c.RateLimitLoginID < 0 || c.RateLimitLoginIPID < 0 || c.RateLimitRefresh < 0 || c.RateLimitLogout < 0 || c.RateLimitTenantSwitch < 0 || c.RateLimitSales < 0 || c.RateLimitFiscal < 0 {
 		errs = append(errs, "rate limit values must be >= 0")
 	}
 

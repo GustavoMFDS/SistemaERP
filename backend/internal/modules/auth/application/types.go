@@ -19,6 +19,13 @@ type TokenResponse struct {
 	RefreshExpiresIn int64  `json:"refresh_expires_in,omitempty"`
 }
 
+type TenantSwitchResult struct {
+	Tokens              TokenResponse
+	UserID              string
+	SourceTenantID      string
+	DestinationTenantID string
+}
+
 type Claims struct {
 	jwt.RegisteredClaims
 	Type        string `json:"typ,omitempty"`

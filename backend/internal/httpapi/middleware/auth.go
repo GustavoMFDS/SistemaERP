@@ -34,9 +34,9 @@ func AuthJWT(cfg config.Config, auth *authapp.AuthService, logger *slog.Logger) 
 			if err != nil {
 				// An unavailable authoritative store is not an expired
 				// credential. Prevent automatic refresh/replay on a 401.
-				if errors.Is(err, authapp.ErrSessionUnavailable) {
-					logger.Warn("auth_session_backend_unavailable", slog.String("request_id", middleware.GetReqID(r.Context())))
-					writeMiddlewareError(w, r, http.StatusServiceUnavailable, "service_unavailable", "sessao indisponivel")
+				if errors.Is(err, authapp.ErrSessionUnavailable) || errors.Is(err, authapp.ErrIdentityUnavailable) {
+					logger.Warn("auth_authoritative_backend_unavailable", slog.String("request_id", middleware.GetReqID(r.Context())))
+					writeMiddlewareError(w, r, http.StatusServiceUnavailable, "service_unavailable", "autenticacao indisponivel")
 					return
 				}
 				logger.Warn("auth_invalid_token", slog.Any("err", err), slog.String("request_id", middleware.GetReqID(r.Context())))

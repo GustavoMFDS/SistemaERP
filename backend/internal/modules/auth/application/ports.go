@@ -15,6 +15,7 @@ type UsersRepository interface {
 	GetDefaultTenantID(ctx context.Context, userID string) (string, error)
 	ListActiveTenants(ctx context.Context, userID string) ([]authdomain.TenantMembership, error)
 	UserHasTenant(ctx context.Context, userID string, tenantID string) (bool, error)
+	UserHasExplicitActiveTenant(ctx context.Context, userID string, tenantID string) (bool, error)
 	ListUserRoles(ctx context.Context, userID string, tenantID string) ([]string, error)
 	ListUserPermissions(ctx context.Context, userID string, tenantID string) ([]string, error)
 }

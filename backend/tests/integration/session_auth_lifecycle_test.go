@@ -3,15 +3,23 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/example/sistemaemgo/internal/config"
+	"github.com/example/sistemaemgo/internal/httpapi"
+	"github.com/example/sistemaemgo/internal/modules"
 	authapp "github.com/example/sistemaemgo/internal/modules/auth/application"
 	authinfra "github.com/example/sistemaemgo/internal/modules/auth/infrastructure"
 	"github.com/example/sistemaemgo/internal/modules/common"
@@ -38,7 +46,7 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 	defer db.Close()
 	client := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1})
 	defer client.Close()
-	var user, tenant string
+	var user, singleTenantUser, tenant, destinationTenant string
 	email := uuid.NewString() + "@example.invalid"
 	password := "synthetic-auth-fixture-" + uuid.NewString()
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
@@ -66,9 +74,22 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 				t.Error("fixture user cleanup failed")
 			}
 		}
+		if singleTenantUser != "" {
+			if _, err := db.Exec(c, "DELETE FROM user_tenants WHERE user_id=$1", singleTenantUser); err != nil {
+				t.Error("single-tenant fixture membership cleanup failed")
+			}
+			if _, err := db.Exec(c, "DELETE FROM users WHERE id=$1", singleTenantUser); err != nil {
+				t.Error("single-tenant fixture user cleanup failed")
+			}
+		}
 		if tenant != "" {
 			if _, err := db.Exec(c, "DELETE FROM companies WHERE id=$1", tenant); err != nil {
 				t.Error("fixture company cleanup failed")
+			}
+		}
+		if destinationTenant != "" {
+			if _, err := db.Exec(c, "DELETE FROM companies WHERE id=$1", destinationTenant); err != nil {
+				t.Error("destination company cleanup failed")
 			}
 		}
 	}()
@@ -81,8 +102,30 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 	if _, err := db.Exec(ctx, "INSERT INTO user_tenants(user_id,tenant_id,active) VALUES($1,$2,true)", user, tenant); err != nil {
 		t.Fatal("create synthetic membership", err)
 	}
-	cfg := config.Config{Env: "test", JWTIssuer: "auth-ci-" + uuid.NewString(), JWTSecret: uuid.NewString() + uuid.NewString(), AccessTokenTTL: time.Minute, RefreshTokenTTL: 2 * time.Minute}
-	svc := authapp.NewAuthService(cfg, authinfra.NewUsersRepo(db, false), authinfra.NewRedisSessionStore(client), nil)
+	if err := db.QueryRow(ctx, "INSERT INTO companies(legal_name,cnpj) VALUES('Session switch CI',$1) RETURNING id::text", fmt.Sprintf("%014d", (time.Now().UnixNano()+1)%100000000000000)).Scan(&destinationTenant); err != nil {
+		t.Fatal("create synthetic destination company", err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO user_tenants(user_id,tenant_id,active) VALUES($1,$2,true)", user, destinationTenant); err != nil {
+		t.Fatal("create synthetic destination membership", err)
+	}
+	singleTenantEmail := uuid.NewString() + "@example.invalid"
+	if err := db.QueryRow(ctx, "INSERT INTO users(email,name,password_hash,active) VALUES($1,'Single tenant CI',$2,true) RETURNING id::text", singleTenantEmail, string(hash)).Scan(&singleTenantUser); err != nil {
+		t.Fatal("create single-tenant synthetic user", err)
+	}
+	if _, err := db.Exec(ctx, "INSERT INTO user_tenants(user_id,tenant_id,active) VALUES($1,$2,true)", singleTenantUser, tenant); err != nil {
+		t.Fatal("create single-tenant membership", err)
+	}
+	cfg := config.Config{
+		Env: "test", JWTIssuer: "auth-ci-" + uuid.NewString(), JWTSecret: uuid.NewString() + uuid.NewString(),
+		AccessTokenTTL: time.Minute, RefreshTokenTTL: 2 * time.Minute,
+		CORSAllowedOrigins: []string{"http://127.0.0.1:5189"},
+		RateLimitLogin:     100, RateLimitLoginID: 100, RateLimitLoginIPID: 100,
+		RateLimitRefresh: 100, RateLimitLogout: 100, RateLimitTenantSwitch: 100,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mods := modules.New(cfg, db, client, logger)
+	svc := mods.Auth
+	api := httpapi.NewRouter(cfg, mods, logger)
 	// A genuine pre-upgrade refresh record and signed legacy JWT cannot
 	// establish a session after the upgrade.
 	if err := authinfra.NewRefreshTokenStore(client).Save(ctx, legacyID, user, 120); err != nil {
@@ -200,5 +243,154 @@ func TestSessionAuthRealRedisPostgresLifecycle(t *testing.T) {
 	checkAccess(recovered.AccessToken, true)
 	if err := svc.Logout(ctx, recovered.RefreshToken); err != nil {
 		t.Fatal("recovered logout failed", err)
+	}
+	toSwitch := login()
+	switched, err := svc.SwitchTenant(ctx, toSwitch.AccessToken, toSwitch.RefreshToken, destinationTenant)
+	if err != nil || switched.UserID != user || switched.SourceTenantID != tenant || switched.DestinationTenantID != destinationTenant {
+		t.Fatal("explicit tenant switch failed", err)
+	}
+	if nextUser, nextTenant, err := svc.ValidateToken(ctx, switched.Tokens.AccessToken); err != nil || nextUser != user || nextTenant != destinationTenant {
+		t.Fatal("switched bearer did not carry destination scope", err)
+	}
+	if _, _, err := svc.ValidateToken(ctx, toSwitch.AccessToken); !errors.Is(err, common.ErrInvalidCredentials) {
+		t.Fatal("source tenant bearer remained active after switch", err)
+	}
+	if _, _, _, err := svc.RefreshWithSubject(ctx, toSwitch.RefreshToken); !errors.Is(err, authapp.ErrSessionConflict) {
+		t.Fatal("source refresh remained active after switch", err)
+	}
+	if err := svc.Logout(ctx, switched.Tokens.RefreshToken); err != nil {
+		t.Fatal("switched session logout failed", err)
+	}
+
+	// Exercise the public HTTP contract against the same disposable PostgreSQL
+	// and Redis fixture: cookie rotation, trusted origin, tenant discovery,
+	// explicit membership enforcement, stale bearer rejection and independent
+	// session preservation across a switch and return.
+	type httpSession struct {
+		access string
+		cookie *http.Cookie
+	}
+	callAPI := func(method, path, body, access string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		t.Helper()
+		var content io.Reader
+		if body != "" {
+			content = bytes.NewBufferString(body)
+		}
+		req := httptest.NewRequest(method, path, content)
+		req.Header.Set("Origin", "http://127.0.0.1:5189")
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if access != "" {
+			req.Header.Set("Authorization", "Bearer "+access)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		rec := httptest.NewRecorder()
+		api.ServeHTTP(rec, req)
+		return rec
+	}
+	loginHTTP := func(email string) httpSession {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"email": email, "password": password})
+		if err != nil {
+			t.Fatal("encode HTTP login", err)
+		}
+		rec := callAPI(http.MethodPost, "/api/v1/auth/login", string(body), "", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HTTP login status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var response struct {
+			Token struct {
+				AccessToken string `json:"access_token"`
+			} `json:"token"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Token.AccessToken == "" {
+			t.Fatal("HTTP login omitted access token", err)
+		}
+		cookies := rec.Result().Cookies()
+		if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Value == "" {
+			t.Fatalf("HTTP login did not issue an HttpOnly refresh cookie: %#v", cookies)
+		}
+		claims := &authapp.Claims{}
+		parsed, err := jwt.ParseWithClaims(cookies[0].Value, claims, func(*jwt.Token) (any, error) { return []byte(cfg.JWTSecret), nil }, jwt.WithValidMethods([]string{"HS256"}))
+		if err != nil || !parsed.Valid || claims.FamilyID == "" {
+			t.Fatal("HTTP login refresh claims invalid", err)
+		}
+		families = append(families, claims.FamilyID)
+		return httpSession{access: response.Token.AccessToken, cookie: cookies[0]}
+	}
+	switchHTTP := func(session httpSession, target string) httpSession {
+		t.Helper()
+		body, err := json.Marshal(map[string]string{"target_tenant_id": target})
+		if err != nil {
+			t.Fatal("encode tenant switch", err)
+		}
+		rec := callAPI(http.MethodPost, "/api/v1/auth/switch-tenant", string(body), session.access, session.cookie)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HTTP switch to %s status=%d body=%s", target, rec.Code, rec.Body.String())
+		}
+		var response struct {
+			AccessToken string `json:"access_token"`
+			TenantID    string `json:"tenant_id"`
+			Refresh     string `json:"refresh_token"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.AccessToken == "" || response.TenantID != target || response.Refresh != "" {
+			t.Fatalf("HTTP switch response scope/privacy invalid: %+v err=%v", response, err)
+		}
+		cookies := rec.Result().Cookies()
+		if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Value == session.cookie.Value {
+			t.Fatalf("HTTP switch did not rotate HttpOnly refresh cookie: %#v", cookies)
+		}
+		return httpSession{access: response.AccessToken, cookie: cookies[0]}
+	}
+	readMe := func(access string) (int, string) {
+		t.Helper()
+		rec := callAPI(http.MethodGet, "/api/v1/auth/me", "", access, nil)
+		var me struct {
+			TenantID string `json:"tenant_id"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &me)
+		return rec.Code, me.TenantID
+	}
+	primary, independent := loginHTTP(email), loginHTTP(email)
+	single := loginHTTP(singleTenantEmail)
+	tenantsResponse := callAPI(http.MethodGet, "/api/v1/auth/tenants", "", single.access, nil)
+	var tenantList struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if tenantsResponse.Code != http.StatusOK || json.Unmarshal(tenantsResponse.Body.Bytes(), &tenantList) != nil || len(tenantList.Items) != 1 || tenantList.Items[0].ID != tenant {
+		t.Fatalf("single-company user received unexpected tenant list: status=%d body=%s", tenantsResponse.Code, tenantsResponse.Body.String())
+	}
+	if denied := callAPI(http.MethodPost, "/api/v1/auth/switch-tenant", fmt.Sprintf(`{"target_tenant_id":%q}`, destinationTenant), single.access, single.cookie); denied.Code != http.StatusForbidden || len(denied.Result().Cookies()) != 0 {
+		t.Fatalf("single-company user switch status=%d cookies=%v body=%s", denied.Code, denied.Result().Cookies(), denied.Body.String())
+	}
+	primarySourceAccess := primary.access
+	primary = switchHTTP(primary, destinationTenant)
+	if status, got := readMe(primary.access); status != http.StatusOK || got != destinationTenant {
+		t.Fatalf("destination /auth/me status=%d tenant=%q", status, got)
+	}
+	if status, _ := readMe(primarySourceAccess); status != http.StatusUnauthorized {
+		t.Fatalf("pre-switch HTTP bearer status=%d, want 401", status)
+	}
+	if status, got := readMe(independent.access); status != http.StatusOK || got != tenant {
+		t.Fatalf("independent HTTP session changed by switch: status=%d tenant=%q", status, got)
+	}
+	if _, err := db.Exec(ctx, "UPDATE user_tenants SET active=false WHERE user_id=$1 AND tenant_id=$2", user, destinationTenant); err != nil {
+		t.Fatal("suspend destination membership", err)
+	}
+	sourceForBlockedSwitch := switchHTTP(primary, tenant)
+	primary = sourceForBlockedSwitch
+	if denied := callAPI(http.MethodPost, "/api/v1/auth/switch-tenant", fmt.Sprintf(`{"target_tenant_id":%q}`, destinationTenant), primary.access, primary.cookie); denied.Code != http.StatusForbidden || len(denied.Result().Cookies()) != 0 {
+		t.Fatalf("suspended destination switch status=%d cookies=%v body=%s", denied.Code, denied.Result().Cookies(), denied.Body.String())
+	}
+	if _, err := db.Exec(ctx, "UPDATE user_tenants SET active=true WHERE user_id=$1 AND tenant_id=$2", user, destinationTenant); err != nil {
+		t.Fatal("restore destination membership", err)
+	}
+	if status, got := readMe(primary.access); status != http.StatusOK || got != tenant {
+		t.Fatalf("rejected switch changed the active session: status=%d tenant=%q", status, got)
 	}
 }

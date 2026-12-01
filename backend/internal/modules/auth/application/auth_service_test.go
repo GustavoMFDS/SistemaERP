@@ -212,12 +212,14 @@ func TestRefreshChecksActiveUser(t *testing.T) {
 }
 
 type fakeUsersRepo struct {
-	user          authdomain.User
-	tenantID      string
-	tenantErr     error
-	roles         []string
-	tenantPerms   map[string][]string
-	tenantAllowed *bool
+	user            authdomain.User
+	tenantID        string
+	tenantErr       error
+	getByIDErr      error
+	roles           []string
+	tenantPerms     map[string][]string
+	tenantAllowed   *bool
+	explicitTenants map[string]bool
 }
 
 func (f *fakeUsersRepo) GetByEmail(ctx context.Context, email string) (authdomain.User, error) {
@@ -228,6 +230,9 @@ func (f *fakeUsersRepo) GetByEmail(ctx context.Context, email string) (authdomai
 }
 
 func (f *fakeUsersRepo) GetByID(ctx context.Context, id string) (authdomain.User, error) {
+	if f.getByIDErr != nil {
+		return authdomain.User{}, f.getByIDErr
+	}
 	if f.user.ID == id {
 		return f.user, nil
 	}
@@ -259,6 +264,16 @@ func (f *fakeUsersRepo) UserHasTenant(ctx context.Context, userID string, tenant
 		return *f.tenantAllowed, nil
 	}
 	return tenantID == f.tenantID, nil
+}
+
+func (f *fakeUsersRepo) UserHasExplicitActiveTenant(_ context.Context, userID, tenantID string) (bool, error) {
+	if userID != f.user.ID {
+		return false, nil
+	}
+	if f.explicitTenants != nil {
+		return f.explicitTenants[tenantID], nil
+	}
+	return tenantID == f.tenantID || tenantID == "tenant-2", nil
 }
 
 func (f *fakeUsersRepo) ListUserPermissions(ctx context.Context, userID string, tenantID string) ([]string, error) {
@@ -383,6 +398,181 @@ func TestListActiveTenantsRequiresCurrentMembership(t *testing.T) {
 	}
 	if len(store.tokens) != 0 {
 		t.Fatal("read-only discovery issued a refresh token")
+	}
+}
+
+func TestSwitchTenantCASRotatesScopeAndGeneration(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := true
+	users := &fakeUsersRepo{
+		user:     authdomain.User{ID: "user-1", Email: "admin@example.com", PasswordHash: string(hash), Active: true, AuthVersion: 7},
+		tenantID: "tenant-1", tenantAllowed: &allowed,
+		explicitTenants: map[string]bool{"tenant-1": true, "tenant-2": true},
+	}
+	store := newFakeRefreshStore()
+	svc := NewAuthService(testAuthConfig(), users, store, nil)
+	login, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := svc.validateRefreshToken(login.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.SwitchTenant(ctx, login.AccessToken, login.RefreshToken, "tenant-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.UserID != "user-1" || result.SourceTenantID != "tenant-1" || result.DestinationTenantID != "tenant-2" {
+		t.Fatalf("unexpected switch audit scope: %+v", result)
+	}
+	access, err := svc.validateAccessToken(ctx, result.Tokens.AccessToken)
+	if err != nil || access.TenantID != "tenant-2" || access.Generation != old.Generation+1 || access.AuthVersion != 7 {
+		t.Fatalf("switched access scope invalid: claims=%+v err=%v", access, err)
+	}
+	current := store.tokens[old.FamilyID]
+	if current.TenantID != "tenant-2" || current.Generation != old.Generation+1 || current.RefreshID == old.ID {
+		t.Fatalf("session store did not atomically advance: %+v", current)
+	}
+	if _, _, err := svc.ValidateToken(ctx, login.AccessToken); !errors.Is(err, common.ErrInvalidCredentials) {
+		t.Fatalf("source access survived switch: %v", err)
+	}
+	if _, _, _, err := svc.RefreshWithSubject(ctx, login.RefreshToken); !errors.Is(err, ErrSessionConflict) {
+		t.Fatalf("source refresh survived switch: %v", err)
+	}
+}
+
+func TestSwitchTenantRejectsUnlinkedDestinationWithoutTransition(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := true
+	users := &fakeUsersRepo{
+		user:     authdomain.User{ID: "user-1", Email: "admin@example.com", PasswordHash: string(hash), Active: true},
+		tenantID: "tenant-1", tenantAllowed: &allowed,
+		explicitTenants: map[string]bool{"tenant-1": true},
+	}
+	store := newFakeRefreshStore()
+	svc := NewAuthService(testAuthConfig(), users, store, nil)
+	login, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.validateRefreshToken(login.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SwitchTenant(ctx, login.AccessToken, login.RefreshToken, "tenant-2"); !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("unlinked destination accepted: %v", err)
+	}
+	if store.tokens[before.FamilyID] != before.sessionState() {
+		t.Fatal("failed authorization changed active session")
+	}
+}
+
+func TestSwitchTenantRejectsSuspendedDestinationWithoutTransition(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := true
+	users := &fakeUsersRepo{
+		user:     authdomain.User{ID: "user-1", Email: "admin@example.com", PasswordHash: string(hash), Active: true},
+		tenantID: "tenant-1", tenantAllowed: &allowed,
+		explicitTenants: map[string]bool{"tenant-1": true, "tenant-2": false},
+	}
+	store := newFakeRefreshStore()
+	svc := NewAuthService(testAuthConfig(), users, store, nil)
+	login, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.validateRefreshToken(login.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SwitchTenant(ctx, login.AccessToken, login.RefreshToken, "tenant-2"); !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("suspended destination accepted: %v", err)
+	}
+	if store.tokens[before.FamilyID] != before.sessionState() {
+		t.Fatal("suspended destination changed active session")
+	}
+}
+
+func TestSwitchTenantLeavesIndependentFamilyUntouched(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := true
+	users := &fakeUsersRepo{
+		user:     authdomain.User{ID: "user-1", Email: "admin@example.com", PasswordHash: string(hash), Active: true},
+		tenantID: "tenant-1", tenantAllowed: &allowed,
+		explicitTenants: map[string]bool{"tenant-1": true, "tenant-2": true},
+	}
+	store := newFakeRefreshStore()
+	svc := NewAuthService(testAuthConfig(), users, store, nil)
+	first, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	independent, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	independentClaims, err := svc.validateRefreshToken(independent.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := independentClaims.sessionState()
+
+	if _, err := svc.SwitchTenant(ctx, first.AccessToken, first.RefreshToken, "tenant-2"); err != nil {
+		t.Fatal(err)
+	}
+	if userID, tenantID, err := svc.ValidateToken(ctx, independent.AccessToken); err != nil || userID != "user-1" || tenantID != "tenant-1" {
+		t.Fatalf("independent source session was changed by switch: user=%q tenant=%q err=%v", userID, tenantID, err)
+	}
+	refreshed, _, _, err := svc.RefreshWithSubject(ctx, independent.RefreshToken)
+	if err != nil {
+		t.Fatalf("independent refresh was rejected by switch: %v", err)
+	}
+	claims, err := svc.validateRefreshToken(refreshed.RefreshToken)
+	if err != nil || claims.FamilyID != before.FamilyID || claims.TenantID != "tenant-1" || claims.Generation != before.Generation {
+		t.Fatalf("independent family scope changed: claims=%+v err=%v", claims, err)
+	}
+}
+
+func TestRefreshIdentityOutagePreservesActiveSession(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &fakeUsersRepo{user: authdomain.User{ID: "user-1", Email: "admin@example.com", PasswordHash: string(hash), Active: true}, tenantID: "tenant-1"}
+	store := newFakeRefreshStore()
+	svc := NewAuthService(testAuthConfig(), users, store, nil)
+	login, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims, err := svc.validateRefreshToken(login.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users.getByIDErr = errors.New("database connection interrupted")
+	if _, _, _, err := svc.RefreshWithSubject(ctx, login.RefreshToken); !errors.Is(err, ErrIdentityUnavailable) {
+		t.Fatalf("identity outage returned %v", err)
+	}
+	if store.tokens[claims.FamilyID] != claims.sessionState() {
+		t.Fatal("identity outage revoked or transitioned the refresh family")
 	}
 }
 

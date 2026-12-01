@@ -150,13 +150,13 @@ test('permanent queue conflict does not block later sales and expired items are 
       .replace(/=+$/, '')
     auth.setToken(`x.${payload}.x`)
 
-    queue.enqueueRequest({
+    await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
       body: { cash_session_id: 'cash-conflict', items: [], payments: [] },
       headers: { 'Idempotency-Key': 'conflict-key' },
     })
-    queue.enqueueRequest({
+    await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
       body: { cash_session_id: 'cash-ok', items: [], payments: [] },
@@ -165,7 +165,7 @@ test('permanent queue conflict does not block later sales and expired items are 
 
     const flushed = await queue.flushQueue()
 
-    queue.enqueueRequest({
+    await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
       body: { cash_session_id: 'cash-expired', items: [], payments: [] },
@@ -351,10 +351,10 @@ test('offline replay respects original intent age and never sends ambiguous lega
       { ...fixture('recent', now - 2 * day), intentCreatedAt: now - 2 * day },
       { ...fixture('future', now + day), intentCreatedAt: now + day },
     ]))
-    const blocked = ['too-old', 'ambiguous', 'old-pending', 'future'].map((id) => ({
-      id, retry: queue.retryQueueItem(id), rebind: queue.rebindQueueItemToCashSession(id, 'new-cash'),
-    }))
-    const recentRetry = queue.retryQueueItem('recent')
+    const blocked = await Promise.all(['too-old', 'ambiguous', 'old-pending', 'future'].map(async (id) => ({
+      id, retry: await queue.retryQueueItem(id), rebind: await queue.rebindQueueItemToCashSession(id, 'new-cash'),
+    })))
+    const recentRetry = await queue.retryQueueItem('recent')
     const recent = queue.getQueueItems().find((item) => item.id === 'recent')
     const originalPreserved = recent?.intentCreatedAt === now - 2 * day
     const flushed = await queue.flushQueue()

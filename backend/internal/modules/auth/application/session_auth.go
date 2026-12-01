@@ -16,6 +16,7 @@ import (
 var ErrSessionConflict = errors.New("session transition conflict")
 
 var ErrSessionUnavailable = errors.New("session backend unavailable")
+var ErrInvalidTenantSwitch = errors.New("invalid tenant switch")
 
 func randomSessionID() (string, error) {
 	b := make([]byte, 32)
@@ -95,6 +96,9 @@ func (s *AuthService) refreshSession(ctx context.Context, claims *Claims) (Token
 	}
 	old := claims.sessionState()
 	if err := s.ensureTokenVersion(ctx, claims.Subject, claims.AuthVersion); err != nil {
+		if errors.Is(err, ErrIdentityUnavailable) {
+			return TokenResponse{}, err
+		}
 		// Do not permit later replay if the identity or membership is restored.
 		revoked, revokeErr := s.sessions.Revoke(ctx, old)
 		if revokeErr != nil {
@@ -106,6 +110,9 @@ func (s *AuthService) refreshSession(ctx context.Context, claims *Claims) (Token
 		return TokenResponse{}, err
 	}
 	if err := s.ensureUserTenantAccess(ctx, claims.Subject, claims.TenantID); err != nil {
+		if errors.Is(err, ErrIdentityUnavailable) {
+			return TokenResponse{}, err
+		}
 		revoked, revokeErr := s.sessions.Revoke(ctx, old)
 		if revokeErr != nil {
 			return TokenResponse{}, ErrSessionUnavailable

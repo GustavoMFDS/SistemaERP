@@ -31,7 +31,7 @@ function publishSessionChange(): void {
 
 // Serialize cookie writes in this tab and, where Web Locks is available,
 // across tabs of the same origin. Do not share bearer tokens via storage.
-export function runAuthTransition<T>(work: () => Promise<T>, kind: 'refresh' | 'login' | 'logout' = 'refresh'): Promise<T> {
+export function runAuthTransition<T>(work: () => Promise<T>, kind: 'refresh' | 'login' | 'logout' | 'switch' = 'refresh'): Promise<T> {
   const expected = observedSessionChange
   const execute = async () => {
     syncSessionChange()
@@ -42,9 +42,12 @@ export function runAuthTransition<T>(work: () => Promise<T>, kind: 'refresh' | '
     if (kind !== 'refresh') publishSessionChange()
     return value
   }
-  const result = authTransitionTail.then(() => navigator.locks
-    ? navigator.locks.request(AUTH_LOCK, execute)
-    : execute())
+  const result = authTransitionTail.then(() => {
+    if (kind === 'switch' && !navigator.locks) {
+      throw new Error('Este navegador não permite sincronizar a sessão entre abas; atualize o navegador antes de trocar de empresa.')
+    }
+    return navigator.locks ? navigator.locks.request(AUTH_LOCK, execute) : execute()
+  })
   authTransitionTail = result.then(() => undefined, () => undefined)
   return result
 }
@@ -90,7 +93,7 @@ function assertResponseSession(original: string): void {
 }
 
 function isCookieTransition(path: string): boolean {
-  return /\/api\/v1\/auth\/(?:login|refresh|logout)(?:[?#]|$)/.test(path)
+  return /\/api\/v1\/auth\/(?:login|refresh|logout|switch-tenant)(?:[?#]|$)/.test(path)
 }
 
 export async function apiJson<T>(
@@ -191,8 +194,10 @@ async function performRefresh(): Promise<boolean> {
     }
     setToken(token.access_token)
     return true
-  } catch {
-    if (getToken() === original) clearToken()
+  } catch (error: unknown) {
+    // A 401 means the credential is terminal. Backend outages and session
+    // conflicts must leave the current access state and HttpOnly cookie alone.
+    if (getToken() === original && error instanceof APIError && (error.status === 401 || error.status === 409)) clearToken()
     return false
   }
 }

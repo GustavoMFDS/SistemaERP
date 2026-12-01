@@ -74,6 +74,14 @@ func TestValidateRejectsWildcardCORS(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsNegativeTenantSwitchRateLimit(t *testing.T) {
+	cfg := validProdConfig()
+	cfg.RateLimitTenantSwitch = -1
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "rate limit values") {
+		t.Fatalf("expected negative rate limit validation error, got %v", err)
+	}
+}
+
 func TestValidateRejectsLongAccessTokenTTLInProd(t *testing.T) {
 	cfg := validProdConfig()
 	cfg.AccessTokenTTL = 30 * time.Minute
@@ -237,26 +245,27 @@ func TestValidateRejectsPlaceholderSecretsInProd(t *testing.T) {
 
 func validProdConfig() Config {
 	return Config{
-		Env:                "prod",
-		ServiceName:        "sistemaemgo-api",
-		HTTPAddr:           ":8080",
-		DatabaseURL:        "postgres://app:super-secret-password@db:5432/sistemaemgo?sslmode=verify-full",
-		RedisURL:           "rediss://:super-secret-redis-password@redis.example.internal:6379/0",
-		JWTSecret:          "this-is-a-very-long-production-jwt-secret",
-		JWTIssuer:          "sistemaemgo",
-		AccessTokenTTL:     15 * time.Minute,
-		RefreshTokenTTL:    30 * 24 * time.Hour,
-		CORSAllowedOrigins: []string{"https://app.example.com"},
-		CORSAllowedMethods: []string{"GET", "POST"},
-		CORSAllowedHeaders: []string{"Authorization", "Content-Type"},
-		MetricsBearerToken: "metrics-secret",
-		RateLimitLogin:     10,
-		RateLimitLoginID:   5,
-		RateLimitLoginIPID: 5,
-		RateLimitRefresh:   30,
-		RateLimitLogout:    30,
-		RateLimitSales:     60,
-		RateLimitFiscal:    20,
-		FiscalProvider:     "disabled",
+		Env:                   "prod",
+		ServiceName:           "sistemaemgo-api",
+		HTTPAddr:              ":8080",
+		DatabaseURL:           "postgres://app:super-secret-password@db:5432/sistemaemgo?sslmode=verify-full",
+		RedisURL:              "rediss://:super-secret-redis-password@redis.example.internal:6379/0",
+		JWTSecret:             "this-is-a-very-long-production-jwt-secret",
+		JWTIssuer:             "sistemaemgo",
+		AccessTokenTTL:        15 * time.Minute,
+		RefreshTokenTTL:       30 * 24 * time.Hour,
+		CORSAllowedOrigins:    []string{"https://app.example.com"},
+		CORSAllowedMethods:    []string{"GET", "POST"},
+		CORSAllowedHeaders:    []string{"Authorization", "Content-Type"},
+		MetricsBearerToken:    "metrics-secret",
+		RateLimitLogin:        10,
+		RateLimitLoginID:      5,
+		RateLimitLoginIPID:    5,
+		RateLimitRefresh:      30,
+		RateLimitLogout:       30,
+		RateLimitTenantSwitch: 10,
+		RateLimitSales:        60,
+		RateLimitFiscal:       20,
+		FiscalProvider:        "disabled",
 	}
 }

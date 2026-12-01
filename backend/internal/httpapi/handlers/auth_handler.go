@@ -28,6 +28,10 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
+type switchTenantRequest struct {
+	TargetTenantID string `json:"target_tenant_id"`
+}
+
 func NewAuthHandler(cfg config.Config, auth *authapp.AuthService, auditSvc *audit.Service, rdb *redis.Client, logger *slog.Logger) *AuthHandler {
 	return &AuthHandler{cfg: cfg, auth: auth, audit: auditSvc, rdb: rdb, logger: logger}
 }
@@ -51,6 +55,10 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, user, err := h.auth.Login(r.Context(), req.Email, req.Password)
 	if err != nil {
+		if errors.Is(err, authapp.ErrIdentityUnavailable) || errors.Is(err, authapp.ErrSessionUnavailable) {
+			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "autenticacao indisponivel", nil)
+			return
+		}
 		// Do not reveal whether a login identifier exists or is disabled.
 		requestID, ip, userAgent := audit.RequestContext(r)
 		h.audit.Record(r.Context(), audit.Event{
@@ -104,6 +112,8 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, authapp.ErrSessionUnavailable):
 			reason = "session_backend_unavailable"
+		case errors.Is(err, authapp.ErrIdentityUnavailable):
+			reason = "identity_backend_unavailable"
 		case errors.Is(err, authapp.ErrSessionConflict):
 			reason = "session_conflict"
 		default:
@@ -119,8 +129,10 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 			IP:           ip,
 			UserAgent:    userAgent,
 		})
-		if errors.Is(err, authapp.ErrSessionUnavailable) {
-			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "sessao indisponivel", nil)
+		if errors.Is(err, authapp.ErrSessionUnavailable) || errors.Is(err, authapp.ErrIdentityUnavailable) {
+			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "autenticacao indisponivel", nil)
+		} else if errors.Is(err, authapp.ErrSessionConflict) {
+			writeError(w, r, http.StatusConflict, "session_conflict", "sessao alterada", nil)
 		} else {
 			writeError(w, r, http.StatusUnauthorized, "authentication_error", "token invalido", nil)
 		}
@@ -139,6 +151,56 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 		UserAgent:    userAgent,
 	})
 	writeJSON(w, http.StatusOK, publicTokenResponse(resp))
+}
+
+func (h *AuthHandler) SwitchTenant(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	if _, ok := middleware.GetAuthUser(r.Context()); !ok {
+		writeError(w, r, http.StatusUnauthorized, "authentication_error", "nao autenticado", nil)
+		return
+	}
+	var req switchTenantRequest
+	if err := readJSON(w, r, &req); err != nil || strings.TrimSpace(req.TargetTenantID) == "" {
+		if err == nil {
+			err = ErrValidation
+		}
+		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
+		return
+	}
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	scheme, accessToken, hasToken := strings.Cut(authorization, " ")
+	accessToken = strings.TrimSpace(accessToken)
+	if !hasToken || !strings.EqualFold(scheme, "Bearer") || accessToken == "" {
+		writeError(w, r, http.StatusUnauthorized, "authentication_error", "bearer token ausente", nil)
+		return
+	}
+	result, err := h.auth.SwitchTenant(r.Context(), accessToken, refreshTokenFromCookie(r, h.cfg), strings.TrimSpace(req.TargetTenantID))
+	if err != nil {
+		switch {
+		case errors.Is(err, authapp.ErrInvalidTenantSwitch):
+			writeError(w, r, http.StatusBadRequest, "validation_error", "empresa de destino invalida", nil)
+		case errors.Is(err, common.ErrForbidden):
+			writeError(w, r, http.StatusForbidden, "authorization_error", "acesso negado", nil)
+		case errors.Is(err, authapp.ErrSessionConflict):
+			writeError(w, r, http.StatusConflict, "session_conflict", "sessao alterada; atualize a pagina", nil)
+		case errors.Is(err, authapp.ErrSessionUnavailable), errors.Is(err, authapp.ErrIdentityUnavailable):
+			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "autenticacao indisponivel", nil)
+		default:
+			writeError(w, r, http.StatusUnauthorized, "authentication_error", "credencial invalida", nil)
+		}
+		return
+	}
+	setRefreshCookie(w, h.cfg, result.Tokens.RefreshToken, h.cfg.RefreshTokenTTL)
+	requestID, ip, userAgent := audit.RequestContext(r)
+	h.audit.Record(r.Context(), audit.Event{
+		TenantID: result.DestinationTenantID, ActorUserID: result.UserID,
+		Action: "auth.switch_tenant", ResourceType: "session", Outcome: "success",
+		Metadata:  map[string]any{"from_tenant_id": result.SourceTenantID, "to_tenant_id": result.DestinationTenantID},
+		RequestID: requestID, IP: ip, UserAgent: userAgent,
+	})
+	response := publicTokenResponse(result.Tokens)
+	response["tenant_id"] = result.DestinationTenantID
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
@@ -194,6 +256,14 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := h.auth.GetUserInfo(r.Context(), au.UserID, au.TenantID)
 	if err != nil {
+		if errors.Is(err, authapp.ErrIdentityUnavailable) {
+			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "autenticacao indisponivel", nil)
+			return
+		}
+		if errors.Is(err, common.ErrForbidden) {
+			writeError(w, r, http.StatusForbidden, "authorization_error", "acesso negado", nil)
+			return
+		}
 		writeError(w, r, http.StatusNotFound, "not_found", "usuario nao encontrado", nil)
 		return
 	}
@@ -211,6 +281,10 @@ func (h *AuthHandler) Tenants(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, common.ErrForbidden) {
 			writeError(w, r, http.StatusForbidden, "authorization_error", "acesso negado", nil)
+			return
+		}
+		if errors.Is(err, authapp.ErrIdentityUnavailable) {
+			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "autenticacao indisponivel", nil)
 			return
 		}
 		writeError(w, r, http.StatusInternalServerError, "internal_error", "nao foi possivel consultar empresas", nil)

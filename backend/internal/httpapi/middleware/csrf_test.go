@@ -73,3 +73,30 @@ func TestRequireTrustedOriginAllowsMissingOriginInDevelopment(t *testing.T) {
 		t.Fatalf("expected missing origin to be allowed in dev, got status %d", rec.Code)
 	}
 }
+
+func TestRequireTrustedOriginStrictRejectsMissingOriginInDevelopment(t *testing.T) {
+	cfg := config.Config{Env: "dev", CORSAllowedOrigins: []string{"http://localhost:5173"}}
+	handler := RequireTrustedOriginStrict(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/switch-tenant", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("strict origin check accepted missing origin in dev: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRequireTrustedOriginStrictAcceptsConfiguredReferer(t *testing.T) {
+	cfg := config.Config{Env: "dev", CORSAllowedOrigins: []string{"http://localhost:5173"}}
+	handler := RequireTrustedOriginStrict(cfg)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/switch-tenant", nil)
+	req.Header.Set("Referer", "http://localhost:5173/home")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("strict origin check rejected configured referer: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}

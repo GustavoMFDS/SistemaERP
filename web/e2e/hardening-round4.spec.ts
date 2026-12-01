@@ -128,7 +128,7 @@ test('rebinding an already committed legacy sale preserves key and cannot duplic
       body: { opening_amount: 0, notes: 'round4 rebind cash' },
     })
 
-    const itemID = queue.enqueueRequest({
+    const itemID = await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
       body: originalBody,
@@ -150,7 +150,7 @@ test('rebinding an already committed legacy sale preserves key and cannot duplic
     item.attentionReason = 'legacy_migration'
     localStorage.setItem(storageKey, JSON.stringify(stored))
 
-    if (!queue.rebindQueueItemToCashSession(itemID, secondCash.id)) {
+    if (!await queue.rebindQueueItemToCashSession(itemID, secondCash.id)) {
       throw new Error('rebind failed')
     }
 
@@ -164,7 +164,7 @@ test('rebinding an already committed legacy sale preserves key and cannot duplic
     const flushed = await queue.flushQueue()
     const after = await apiJson<{ total: number }>('/api/v1/sales?limit=200&offset=0')
 
-    queue.discardQueueItem(itemID)
+    await queue.discardQueueItem(itemID)
     await apiJson(`/api/v1/cash/sessions/${secondCash.id}/close`, {
       method: 'POST',
       body: { closing_amount: 0, notes: 'round4 cleanup' },
@@ -239,7 +239,7 @@ test('logout is blocked while offline finalized sales are preserved', async ({ p
 
   const queuedId = await page.evaluate(async () => {
     const queue = await import('/src/lib/offlineQueue.ts')
-    return queue.enqueueRequest({
+    return await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
       body: {
@@ -268,7 +268,7 @@ test('logout is blocked while offline finalized sales are preserved', async ({ p
 
   await page.evaluate(async (id) => {
     const queue = await import('/src/lib/offlineQueue.ts')
-    if (!queue.discardQueueItem(id)) throw new Error('queued item was not discarded')
+    if (!await queue.discardQueueItem(id)) throw new Error('queued item was not discarded')
   }, queuedId)
 
   await page.getByRole('button', { name: 'Sair' }).click()
@@ -329,7 +329,7 @@ test('legacy offline queue blocks cash close until explicitly reviewed', async (
 
   await page.evaluate(async () => {
     const { discardLegacyQueue } = await import('/src/lib/offlineQueue.ts')
-    discardLegacyQueue()
+    await discardLegacyQueue()
   })
 
   await page.getByRole('button', { name: 'Fechar caixa' }).click()
@@ -375,7 +375,7 @@ test('logout is blocked while legacy offline work is unresolved', async ({ page 
 
   await page.evaluate(async () => {
     const { discardLegacyQueue } = await import('/src/lib/offlineQueue.ts')
-    discardLegacyQueue()
+    await discardLegacyQueue()
   })
 
   await page.getByRole('button', { name: 'Sair' }).click()
