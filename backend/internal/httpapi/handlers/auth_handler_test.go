@@ -75,7 +75,7 @@ func TestRefreshFailureExpiresInvalidCookie(t *testing.T) {
 		RefreshTokenTTL: 24 * time.Hour,
 	}
 	users := &logoutUsersRepo{}
-	svc := authapp.NewAuthService(cfg, users, &logoutRefreshStore{tokens: map[string]string{}}, slog.Default())
+	svc := authapp.NewAuthService(cfg, users, &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}, slog.Default())
 	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
@@ -111,7 +111,7 @@ func TestLogoutRequiresSuccessfulRefreshRevocation(t *testing.T) {
 			Active:       true,
 		},
 	}
-	store := &logoutRefreshStore{tokens: map[string]string{}}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
 	cfg := config.Config{
 		Env:             "test",
 		JWTSecret:       "this-is-a-long-test-secret-for-handler-tests",
@@ -200,25 +200,78 @@ func (f *logoutUsersRepo) ListUserPermissions(context.Context, string, string) (
 }
 
 type logoutRefreshStore struct {
-	tokens    map[string]string
+	tokens    map[string]authapp.SessionState
 	revokeErr error
 }
 
-func (f *logoutRefreshStore) Save(_ context.Context, tokenID, userID string, _ int64) error {
-	f.tokens[tokenID] = userID
-	return nil
-}
-func (f *logoutRefreshStore) Consume(_ context.Context, tokenID, userID string) (bool, error) {
-	if f.tokens[tokenID] != userID {
+func (f *logoutRefreshStore) Create(_ context.Context, state authapp.SessionState, _ time.Duration) (bool, error) {
+	if _, ok := f.tokens[state.FamilyID]; ok {
 		return false, nil
 	}
-	delete(f.tokens, tokenID)
+	f.tokens[state.FamilyID] = state
 	return true, nil
 }
-func (f *logoutRefreshStore) Revoke(_ context.Context, tokenID string) error {
-	if f.revokeErr != nil {
-		return f.revokeErr
+func (f *logoutRefreshStore) Active(_ context.Context, scope authapp.SessionScope) (bool, error) {
+	state, ok := f.tokens[scope.FamilyID]
+	return ok && state.SessionScope == scope, nil
+}
+func (f *logoutRefreshStore) Transition(_ context.Context, old, next authapp.SessionState, _ time.Duration) (bool, error) {
+	if current, ok := f.tokens[old.FamilyID]; !ok || current != old {
+		return false, nil
 	}
-	delete(f.tokens, tokenID)
-	return nil
+	f.tokens[old.FamilyID] = next
+	return true, nil
+}
+func (f *logoutRefreshStore) Revoke(_ context.Context, state authapp.SessionState) (bool, error) {
+	if f.revokeErr != nil {
+		return false, f.revokeErr
+	}
+	if current, ok := f.tokens[state.FamilyID]; !ok || current != state {
+		return false, nil
+	}
+	delete(f.tokens, state.FamilyID)
+	return true, nil
+}
+
+func TestStaleSessionResponsesDoNotOverwriteCookie(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &logoutUsersRepo{user: authdomain.User{ID: "11111111-1111-1111-1111-111111111111", Email: "admin@example.com", PasswordHash: string(hash), Active: true}}
+	cfg := config.Config{Env: "test", JWTSecret: "this-is-a-long-test-secret-for-handler-tests", JWTIssuer: "sistemaemgo-test", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 24 * time.Hour}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
+	svc := authapp.NewAuthService(cfg, users, store, slog.Default())
+	login, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _, _, err := svc.RefreshWithSubject(ctx, login.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
+	for _, tc := range []struct {
+		path    string
+		handler http.HandlerFunc
+		status  int
+	}{
+		{"/api/v1/auth/refresh", h.Refresh, http.StatusUnauthorized},
+		{"/api/v1/auth/logout", h.Logout, http.StatusConflict},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		req.AddCookie(&http.Cookie{Name: refreshCookieName(cfg), Value: login.RefreshToken})
+		rec := httptest.NewRecorder()
+		tc.handler(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("%s: status=%d want=%d", tc.path, rec.Code, tc.status)
+		}
+		if len(rec.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("%s: stale response overwrote cookie", tc.path)
+		}
+	}
+	if _, _, _, err := svc.RefreshWithSubject(ctx, next.RefreshToken); err != nil {
+		t.Fatalf("new refresh lost: %v", err)
+	}
 }

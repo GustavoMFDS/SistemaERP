@@ -23,5 +23,7 @@ type Claims struct {
 	jwt.RegisteredClaims
 	Type        string `json:"typ,omitempty"`
 	TenantID    string `json:"tenant_id,omitempty"`
+	FamilyID    string `json:"sid,omitempty"`
+	Generation  uint64 `json:"session_gen,omitempty"`
 	AuthVersion int64  `json:"auth_ver,omitempty"`
 }

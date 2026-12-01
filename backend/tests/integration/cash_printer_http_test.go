@@ -17,8 +17,6 @@ import (
 
 	"github.com/example/sistemaemgo/internal/config"
 	"github.com/example/sistemaemgo/internal/httpapi"
-	"github.com/example/sistemaemgo/internal/modules"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -87,15 +85,9 @@ func TestCashPrinterHTTPScopedAuthorizedAuditAndClosedSession(t *testing.T) {
 		AccessTokenTTL:     time.Hour,
 		CORSAllowedOrigins: []string{"http://127.0.0.1:5189"},
 	}
-	api := httpapi.NewRouter(cfg, modules.New(cfg, pool, nil, logger), logger)
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"iss": cfg.JWTIssuer, "sub": actor, "tenant_id": tenant,
-		"typ": "access", "iat": time.Now().Unix(),
-		"exp": time.Now().Add(time.Hour).Unix(),
-	}).SignedString([]byte(cfg.JWTSecret))
-	if err != nil {
-		t.Fatal(err)
-	}
+	m, mint := scopedHTTPFixture(cfg, pool, logger)
+	api := httpapi.NewRouter(cfg, m, logger)
+	token := mint(t, ctx, actor, tenant)
 
 	callEndpoint := func(method, session, suffix, body, origin, auth string) *httptest.ResponseRecorder {
 		t.Helper()

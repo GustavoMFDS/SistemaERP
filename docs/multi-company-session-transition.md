@@ -28,3 +28,23 @@ UI runs explicit switch under existing cookie-transition lock, rechecks original
 5. Official current-head CI and applicable Windows installer gates; document support scope, rollout/recovery and remaining #8 obligations. No live fiscal or commercial data.
 
 No code changes to auth, token behavior, UI, migrations or authorization are made by this contract alone. Keep #270 and #8 open until executable evidence covers all acceptance obligations.
+
+
+## Session-family wiring candidate (not deployed)
+
+The next candidate replaces the refresh-only authentication store with SessionStore.
+Login creates a fresh random family; access and refresh JWTs carry sid and session_gen.
+Normal refresh atomically replaces the current JTI without changing scope or generation.
+Logout compares the exact refresh state and invalidates the family's access tokens.
+A competing stale refresh returns 401 without Set-Cookie; a stale logout returns 409
+without Set-Cookie. A backend failure is fail-closed; refresh/logout return 503 without
+clearing the cookie. Malformed/expired credentials retain the existing invalid-cookie
+behavior. No switch route is registered.
+
+Migration: JWTs without sid and session_gen are rejected, requiring explicit re-login.
+Do not combine old/new server replicas during rollout; validate upgrade/recovery and
+preservation of pending offline work before a release. No database migration or
+automatic offline replay/discard/closure is introduced. The legacy refresh-store
+startup/recovery checks remain; extend the production startup gate to validate the
+new family operations before admission of this candidate. Real integration/E2E and
+installer/upgrade checks are required; local compilation is not release evidence.

@@ -2,12 +2,15 @@ package application
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/example/sistemaemgo/internal/config"
 	authdomain "github.com/example/sistemaemgo/internal/modules/auth/domain"
 	"github.com/example/sistemaemgo/internal/modules/common"
+	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -263,29 +266,61 @@ func (f *fakeUsersRepo) ListUserPermissions(ctx context.Context, userID string, 
 }
 
 type fakeRefreshStore struct {
-	tokens map[string]string
+	mu     sync.Mutex
+	tokens map[string]SessionState
+	err    error
 }
 
 func newFakeRefreshStore() *fakeRefreshStore {
-	return &fakeRefreshStore{tokens: map[string]string{}}
+	return &fakeRefreshStore{tokens: map[string]SessionState{}}
 }
 
-func (f *fakeRefreshStore) Save(ctx context.Context, tokenID string, userID string, ttlSeconds int64) error {
-	f.tokens[tokenID] = userID
-	return nil
-}
-
-func (f *fakeRefreshStore) Consume(ctx context.Context, tokenID string, userID string) (bool, error) {
-	if f.tokens[tokenID] != userID {
+func (f *fakeRefreshStore) Create(_ context.Context, state SessionState, _ time.Duration) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, f.err
+	}
+	if _, ok := f.tokens[state.FamilyID]; ok {
 		return false, nil
 	}
-	delete(f.tokens, tokenID)
+	f.tokens[state.FamilyID] = state
 	return true, nil
 }
-
-func (f *fakeRefreshStore) Revoke(ctx context.Context, tokenID string) error {
-	delete(f.tokens, tokenID)
-	return nil
+func (f *fakeRefreshStore) Active(_ context.Context, scope SessionScope) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, f.err
+	}
+	state, ok := f.tokens[scope.FamilyID]
+	return ok && state.SessionScope == scope, nil
+}
+func (f *fakeRefreshStore) Transition(_ context.Context, old, next SessionState, _ time.Duration) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, f.err
+	}
+	state, ok := f.tokens[old.FamilyID]
+	if !ok || state != old {
+		return false, nil
+	}
+	f.tokens[old.FamilyID] = next
+	return true, nil
+}
+func (f *fakeRefreshStore) Revoke(_ context.Context, state SessionState) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return false, f.err
+	}
+	old, ok := f.tokens[state.FamilyID]
+	if !ok || old != state {
+		return false, nil
+	}
+	delete(f.tokens, state.FamilyID)
+	return true, nil
 }
 
 func testAuthConfig() config.Config {
@@ -348,5 +383,99 @@ func TestListActiveTenantsRequiresCurrentMembership(t *testing.T) {
 	}
 	if len(store.tokens) != 0 {
 		t.Fatal("read-only discovery issued a refresh token")
+	}
+}
+
+// The store is authoritative even while a bearer JWT remains cryptographically
+// valid. A normal refresh does not revoke the current generation; logout does.
+func TestSessionAuthIsolatedLifecycle(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &fakeUsersRepo{user: authdomain.User{ID: "user-1", Email: "admin@example.com", PasswordHash: string(hash), Active: true}, tenantID: "tenant-1"}
+	store := newFakeRefreshStore()
+	svc := NewAuthService(testAuthConfig(), users, store, nil)
+	login := func() TokenResponse {
+		resp, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	first, other := login(), login()
+	firstClaims, err := svc.validateRefreshToken(first.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherClaims, err := svc.validateRefreshToken(other.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstClaims.FamilyID == otherClaims.FamilyID || firstClaims.Generation != 1 {
+		t.Fatal("login did not create independent families")
+	}
+	next, _, _, err := svc.RefreshWithSubject(ctx, first.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.ValidateToken(ctx, first.AccessToken); err != nil {
+		t.Fatal("normal refresh invalidated bearer", err)
+	}
+	if _, _, _, err := svc.RefreshWithSubject(ctx, first.RefreshToken); err != ErrSessionConflict {
+		t.Fatal("refresh replay accepted", err)
+	}
+	if err := svc.Logout(ctx, first.RefreshToken); err != ErrSessionConflict {
+		t.Fatal("stale logout accepted", err)
+	}
+	if err := svc.Logout(ctx, next.RefreshToken); err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []string{first.AccessToken, next.AccessToken} {
+		if _, _, err := svc.ValidateToken(ctx, token); err != common.ErrInvalidCredentials {
+			t.Fatal("revoked bearer accepted", err)
+		}
+	}
+	if _, _, err := svc.ValidateToken(ctx, other.AccessToken); err != nil {
+		t.Fatal("unrelated family revoked", err)
+	}
+	store.err = errors.New("backend offline")
+	if _, _, err := svc.ValidateToken(ctx, other.AccessToken); err != ErrSessionUnavailable {
+		t.Fatal("access did not fail closed", err)
+	}
+	if _, _, _, err := svc.RefreshWithSubject(ctx, other.RefreshToken); err != ErrSessionUnavailable {
+		t.Fatal("refresh did not fail closed", err)
+	}
+	if err := svc.Logout(ctx, other.RefreshToken); err != ErrSessionUnavailable {
+		t.Fatal("logout did not fail closed", err)
+	}
+	if _, _, err := svc.Login(ctx, users.user.Email, "strong-password"); err != ErrSessionUnavailable {
+		t.Fatal("login did not fail closed", err)
+	}
+}
+
+func TestSessionAuthRejectsLegacyJWT(t *testing.T) {
+	ctx := context.Background()
+	cfg := testAuthConfig()
+	users := &fakeUsersRepo{user: authdomain.User{ID: "user-1", Active: true}, tenantID: "tenant-1"}
+	svc := NewAuthService(cfg, users, newFakeRefreshStore(), nil)
+	for _, kind := range []string{"access", "refresh"} {
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{RegisteredClaims: jwt.RegisteredClaims{
+			Issuer: cfg.JWTIssuer, Subject: "user-1", ID: "legacy-jti", ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		}, Type: kind, TenantID: "tenant-1"}).SignedString([]byte(cfg.JWTSecret))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kind == "access" {
+			if _, _, err := svc.ValidateToken(ctx, token); err == nil {
+				t.Fatal("legacy access accepted")
+			}
+		}
+		if kind == "refresh" {
+			if _, _, _, err := svc.RefreshWithSubject(ctx, token); err == nil {
+				t.Fatal("legacy refresh accepted")
+			}
+		}
 	}
 }

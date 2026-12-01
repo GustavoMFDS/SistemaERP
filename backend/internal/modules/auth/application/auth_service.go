@@ -2,9 +2,6 @@ package application
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"time"
 
 	"log/slog"
 
@@ -26,14 +23,14 @@ var unknownUserPasswordHash = func() []byte {
 }()
 
 type AuthService struct {
-	cfg     config.Config
-	users   UsersRepository
-	refresh RefreshTokenStore
-	logger  *slog.Logger
+	cfg      config.Config
+	users    UsersRepository
+	sessions SessionStore
+	logger   *slog.Logger
 }
 
-func NewAuthService(cfg config.Config, users UsersRepository, refresh RefreshTokenStore, logger *slog.Logger) *AuthService {
-	return &AuthService{cfg: cfg, users: users, refresh: refresh, logger: logger}
+func NewAuthService(cfg config.Config, users UsersRepository, sessions SessionStore, logger *slog.Logger) *AuthService {
+	return &AuthService{cfg: cfg, users: users, sessions: sessions, logger: logger}
 }
 
 func (s *AuthService) Login(ctx context.Context, email, password string) (TokenResponse, AuthUserInfo, error) {
@@ -60,73 +57,19 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (TokenR
 	}
 
 	roles, _ := s.users.ListUserRoles(ctx, u.ID, tenantID)
-	accessTok, accessExp, err := s.issueAccessToken(u.ID, tenantID, u.AuthVersion)
+	resp, err := s.createSession(ctx, u.ID, tenantID, u.AuthVersion)
 	if err != nil {
 		return TokenResponse{}, AuthUserInfo{}, err
 	}
-	refreshTok, refreshExp, err := s.issueRefreshToken(ctx, u.ID, tenantID, u.AuthVersion)
-	if err != nil {
-		return TokenResponse{}, AuthUserInfo{}, err
-	}
-	return TokenResponse{
-			AccessToken:      accessTok,
-			RefreshToken:     refreshTok,
-			TokenType:        "Bearer",
-			ExpiresIn:        int64(time.Until(accessExp).Seconds()),
-			RefreshExpiresIn: int64(time.Until(refreshExp).Seconds()),
-		}, AuthUserInfo{
-			ID: u.ID, Email: u.Email, Name: u.Name, TenantID: tenantID, Roles: roles,
-		}, nil
-}
-
-func (s *AuthService) issueAccessToken(userID, tenantID string, version int64) (string, time.Time, error) {
-	now := time.Now()
-	exp := now.Add(s.cfg.AccessTokenTTL)
-	claims := Claims{RegisteredClaims: jwt.RegisteredClaims{
-		Issuer:    s.cfg.JWTIssuer,
-		Subject:   userID,
-		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(exp),
-	}, Type: "access", TenantID: tenantID, AuthVersion: version}
-	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := t.SignedString([]byte(s.cfg.JWTSecret))
-	return signed, exp, err
-}
-
-func (s *AuthService) issueRefreshToken(ctx context.Context, userID, tenantID string, version int64) (string, time.Time, error) {
-	if s.refresh == nil {
-		return "", time.Time{}, common.ErrInvalidCredentials
-	}
-	now := time.Now()
-	exp := now.Add(s.cfg.RefreshTokenTTL)
-	// jti: 32 random bytes hex => 64 chars
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", time.Time{}, err
-	}
-	jti := hex.EncodeToString(b)
-	claims := Claims{RegisteredClaims: jwt.RegisteredClaims{
-		Issuer:    s.cfg.JWTIssuer,
-		Subject:   userID,
-		ID:        jti,
-		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(exp),
-	}, Type: "refresh", TenantID: tenantID, AuthVersion: version}
-	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := t.SignedString([]byte(s.cfg.JWTSecret))
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if err := s.refresh.Save(ctx, jti, userID, int64(time.Until(exp).Seconds())); err != nil {
-		return "", time.Time{}, err
-	}
-	return signed, exp, nil
+	return resp, AuthUserInfo{
+		ID: u.ID, Email: u.Email, Name: u.Name, TenantID: tenantID, Roles: roles,
+	}, nil
 }
 
 func (s *AuthService) ValidateToken(ctx context.Context, tokenStr string) (userID string, tenantID string, err error) {
 	parsed, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(token *jwt.Token) (any, error) {
 		return []byte(s.cfg.JWTSecret), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 	if err != nil {
 		return "", "", err
 	}
@@ -140,7 +83,7 @@ func (s *AuthService) ValidateToken(ctx context.Context, tokenStr string) (userI
 	if claims.Type != "access" {
 		return "", "", common.ErrInvalidCredentials
 	}
-	if claims.Subject == "" || claims.TenantID == "" {
+	if !claims.sessionScope().Valid() {
 		return "", "", common.ErrInvalidCredentials
 	}
 	if err := s.ensureTokenVersion(ctx, claims.Subject, claims.AuthVersion); err != nil {
@@ -148,6 +91,16 @@ func (s *AuthService) ValidateToken(ctx context.Context, tokenStr string) (userI
 	}
 	if err := s.ensureUserTenantAccess(ctx, claims.Subject, claims.TenantID); err != nil {
 		return "", "", err
+	}
+	if s.sessions == nil {
+		return "", "", ErrSessionUnavailable
+	}
+	active, err := s.sessions.Active(ctx, claims.sessionScope())
+	if err != nil {
+		return "", "", ErrSessionUnavailable
+	}
+	if !active {
+		return "", "", common.ErrInvalidCredentials
 	}
 	return claims.Subject, claims.TenantID, nil
 }
@@ -157,37 +110,11 @@ func (s *AuthService) RefreshWithSubject(ctx context.Context, tokenStr string) (
 	if err != nil {
 		return TokenResponse{}, "", "", err
 	}
-	if s.refresh == nil {
-		return TokenResponse{}, "", "", common.ErrInvalidCredentials
-	}
-	ok, err := s.refresh.Consume(ctx, claims.ID, claims.Subject)
+	resp, err := s.refreshSession(ctx, claims)
 	if err != nil {
 		return TokenResponse{}, "", "", err
 	}
-	if !ok {
-		return TokenResponse{}, "", "", common.ErrInvalidCredentials
-	}
-	if err := s.ensureTokenVersion(ctx, claims.Subject, claims.AuthVersion); err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	if err := s.ensureUserTenantAccess(ctx, claims.Subject, claims.TenantID); err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	accessTok, accessExp, err := s.issueAccessToken(claims.Subject, claims.TenantID, claims.AuthVersion)
-	if err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	refreshTok, refreshExp, err := s.issueRefreshToken(ctx, claims.Subject, claims.TenantID, claims.AuthVersion)
-	if err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	return TokenResponse{
-		AccessToken:      accessTok,
-		RefreshToken:     refreshTok,
-		TokenType:        "Bearer",
-		ExpiresIn:        int64(time.Until(accessExp).Seconds()),
-		RefreshExpiresIn: int64(time.Until(refreshExp).Seconds()),
-	}, claims.Subject, claims.TenantID, nil
+	return resp, claims.Subject, claims.TenantID, nil
 }
 
 func (s *AuthService) IdentifyRefreshToken(tokenStr string) (userID string, tenantID string, err error) {
@@ -203,16 +130,23 @@ func (s *AuthService) Logout(ctx context.Context, tokenStr string) error {
 	if err != nil {
 		return nil
 	}
-	if s.refresh == nil {
-		return nil
+	if s.sessions == nil {
+		return ErrSessionUnavailable
 	}
-	return s.refresh.Revoke(ctx, claims.ID)
+	ok, err := s.sessions.Revoke(ctx, claims.sessionState())
+	if err != nil {
+		return ErrSessionUnavailable
+	}
+	if !ok {
+		return ErrSessionConflict
+	}
+	return nil
 }
 
 func (s *AuthService) validateRefreshToken(tokenStr string) (*Claims, error) {
 	parsed, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(token *jwt.Token) (any, error) {
 		return []byte(s.cfg.JWTSecret), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +160,7 @@ func (s *AuthService) validateRefreshToken(tokenStr string) (*Claims, error) {
 	if claims.Type != "refresh" {
 		return nil, common.ErrInvalidCredentials
 	}
-	if claims.ID == "" || claims.Subject == "" || claims.TenantID == "" {
+	if claims.ID == "" || !claims.sessionScope().Valid() {
 		return nil, common.ErrInvalidCredentials
 	}
 	return claims, nil

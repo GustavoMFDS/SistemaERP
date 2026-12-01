@@ -100,18 +100,30 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	token := refreshTokenFromCookie(r, h.cfg)
 	resp, userID, tenantID, err := h.auth.RefreshWithSubject(r.Context(), token)
 	if err != nil {
-		clearRefreshCookie(w, h.cfg)
+		reason := "invalid_or_expired"
+		switch {
+		case errors.Is(err, authapp.ErrSessionUnavailable):
+			reason = "session_backend_unavailable"
+		case errors.Is(err, authapp.ErrSessionConflict):
+			reason = "session_conflict"
+		default:
+			clearRefreshCookie(w, h.cfg)
+		}
 		requestID, ip, userAgent := audit.RequestContext(r)
 		h.audit.Record(r.Context(), audit.Event{
 			Action:       "auth.refresh",
 			ResourceType: "refresh_token",
 			Outcome:      "failure",
-			Metadata:     map[string]any{"reason": "invalid_or_expired"},
+			Metadata:     map[string]any{"reason": reason},
 			RequestID:    requestID,
 			IP:           ip,
 			UserAgent:    userAgent,
 		})
-		writeError(w, r, http.StatusUnauthorized, "authentication_error", "token invalido", nil)
+		if errors.Is(err, authapp.ErrSessionUnavailable) {
+			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "sessao indisponivel", nil)
+		} else {
+			writeError(w, r, http.StatusUnauthorized, "authentication_error", "token invalido", nil)
+		}
 		return
 	}
 	setRefreshCookie(w, h.cfg, resp.RefreshToken, h.cfg.RefreshTokenTTL)
@@ -136,18 +148,26 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	requestID, ip, userAgent := audit.RequestContext(r)
 
 	if err := h.auth.Logout(r.Context(), token); err != nil {
+		reason := "revocation_unavailable"
+		if errors.Is(err, authapp.ErrSessionConflict) {
+			reason = "session_conflict"
+		}
 		h.audit.Record(r.Context(), audit.Event{
 			TenantID:     tenantID,
 			ActorUserID:  userID,
 			Action:       "auth.logout",
 			ResourceType: "refresh_token",
 			Outcome:      "failure",
-			Metadata:     map[string]any{"reason": "revocation_unavailable"},
+			Metadata:     map[string]any{"reason": reason},
 			RequestID:    requestID,
 			IP:           ip,
 			UserAgent:    userAgent,
 		})
-		writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "nao foi possivel revogar a sessao", nil)
+		if errors.Is(err, authapp.ErrSessionConflict) {
+			writeError(w, r, http.StatusConflict, "session_conflict", "sessao alterada", nil)
+		} else {
+			writeError(w, r, http.StatusServiceUnavailable, "service_unavailable", "nao foi possivel revogar a sessao", nil)
+		}
 		return
 	}
 
