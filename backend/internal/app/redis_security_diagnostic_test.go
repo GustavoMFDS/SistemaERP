@@ -9,7 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/example/sistemaemgo/internal/platform/redisdiag"
 	"github.com/redis/go-redis/v9"
+	"time"
 )
 
 type securityDiagnosticHook struct {
@@ -164,5 +166,19 @@ func TestRedisSecurityDiagnosticRateBudget(t *testing.T) {
 	stage, reason := RedisSecurityDiagnostic(err)
 	if stage != "rate-limit-atomic" || reason != "deadline" {
 		t.Fatalf("diagnostic %q/%q", stage, reason)
+	}
+}
+
+func TestRateProbePoolEvidenceIsNumericAndSanitized(t *testing.T) {
+	err := withRateProbeObservation(securityProbeFailure("rate-limit-atomic", diagnosticSyntheticSecret, ""), redisdiag.PoolObservation{Waits: 2, WaitMillis: 125, Misses: 1}, 200*time.Millisecond, 1, 3)
+	want := "Esterium Redis startup pool observation: elapsed_ms=200 allowed=1 failures=3 completed_waits=2 wait_ms=125 pool_timeouts=0 misses=1 unusable=0 stale=0"
+	if got := RedisSecurityPoolDiagnostic(fmt.Errorf("wrapped: %w", err)); got != want {
+		t.Fatalf("unexpected pool evidence %q", got)
+	}
+	if got := RedisSecurityPoolDiagnostic(diagnosticSyntheticSecret); got != "" {
+		t.Fatal("unclassified error leaked")
+	}
+	if got := RedisSecurityPoolDiagnostic(withRateProbeObservation(securityProbeFailure("refresh-persistence", nil, "invariant"), redisdiag.PoolObservation{}, time.Second, 0, 1)); got != "" {
+		t.Fatal("wrong stage emitted")
 	}
 }

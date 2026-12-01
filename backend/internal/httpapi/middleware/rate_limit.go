@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/example/sistemaemgo/internal/platform/redisdiag"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -131,6 +132,9 @@ return count`
 	started := time.Now()
 	count, err := rdb.Eval(redisCtx, script, []string{redisKey}, window.Milliseconds()).Int64()
 	recordRateLimitDuration(name, err, time.Since(started), busy)
+	if err != nil {
+		recordRateLimitPoolObservation(name, err, redisdiag.ObservePool(stats, rdb.PoolStats()))
+	}
 	if err != nil {
 		return false, err
 	}
