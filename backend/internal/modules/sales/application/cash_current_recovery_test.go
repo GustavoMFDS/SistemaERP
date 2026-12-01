@@ -35,7 +35,7 @@ func (recoveryCashUOW) Begin(context.Context) (db.Tx, error) { return recoveryCa
 func TestCurrentCashRecoveryDistinguishesFailureFromClosed(t *testing.T) {
 	backendErr := errors.New("synthetic database failure")
 	for _, tc := range []struct {
-		name, status string
+		name, status  string
 		repoErr, want error
 	}{
 		{"database failure", "", backendErr, backendErr},
