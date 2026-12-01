@@ -30,9 +30,12 @@ test('código de barras pode ser salvo sem abrir os campos fiscais', async ({ pa
       })
     }
     if (path === '/api/v1/auth/refresh') return reply({ access_token: token })
+    if (path === '/api/v1/auth/tenants') return reply({
+      items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID,
+    })
     if (path === '/api/v1/auth/me') {
       return reply({
-        id: userID, name: 'Gestor de teste', email: 'teste@loja.local',
+        id: userID, tenant_id: tenantID, name: 'Gestor de teste', email: 'teste@loja.local',
         roles: ['admin'], permissions: ['product:read', 'product:write', 'inventory:read'],
       })
     }

@@ -28,8 +28,11 @@ test('PDV: escolher SKU e saldo da cor sem trocar o produto original', async ({ 
         name: 'Gerente', email: 'loja@teste.local', roles: ['admin'] } })
     }
     if (url.pathname === '/api/v1/auth/refresh') return reply({ access_token: token })
+    if (url.pathname === '/api/v1/auth/tenants') return reply({
+      items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID,
+    })
     if (url.pathname === '/api/v1/auth/me') {
-      return reply({ id: userID, name: 'Gerente', roles: ['admin'], email: 'loja@teste.local',
+      return reply({ id: userID, tenant_id: tenantID, name: 'Gerente', roles: ['admin'], email: 'loja@teste.local',
         permissions: ['product:read', 'sale:write', 'cash:open'] })
     }
     if (url.pathname === '/api/v1/products') {

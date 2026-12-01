@@ -30,8 +30,11 @@ test('PDV: escolher não imprimir preserva obrigação fiscal; DANFE não autori
       },
     })
     if (url.pathname === '/api/v1/auth/refresh') return reply({ access_token: token })
+    if (url.pathname === '/api/v1/auth/tenants') return reply({
+      items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID,
+    })
     if (url.pathname === '/api/v1/auth/me') return reply({
-      id: userID, name: 'Caixa', email: 'caixa@teste.local',
+      id: userID, tenant_id: tenantID, name: 'Caixa', email: 'caixa@teste.local',
       permissions: ['sale:write', 'product:read', 'cash:open'],
     })
     if (url.pathname === '/api/v1/products') return reply({ items: [{

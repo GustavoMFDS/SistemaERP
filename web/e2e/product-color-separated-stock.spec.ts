@@ -26,8 +26,11 @@ test('catálogo: criar cor com estoque próprio sem dividir saldo existente', as
         id: userID, email: 'loja@teste.local', name: 'Gerente', roles: ['admin'],
       } })
     }
+    if (pathname === '/api/v1/auth/tenants') return reply({
+      items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID,
+    })
     if (pathname === '/api/v1/auth/me') {
-      return reply({ id: userID, email: 'loja@teste.local', name: 'Gerente',
+      return reply({ id: userID, tenant_id: tenantID, email: 'loja@teste.local', name: 'Gerente',
         roles: ['admin'], permissions: ['product:read', 'product:write'] })
     }
     if (pathname === '/api/v1/products' && request.method() === 'GET') {

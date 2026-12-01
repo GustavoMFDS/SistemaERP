@@ -7,6 +7,7 @@ test('catálogo mantém resultado da busca mais recente quando respostas chegam 
     tenant_id: 'c6abae40-7a8a-40c5-95be-a124bb5cb93a',
     exp: Math.floor(Date.now() / 1000) + 3600,
   })).toString('base64url') + '.signature'
+  const tenantID = 'c6abae40-7a8a-40c5-95be-a124bb5cb93a'
   const makeProduct = (sku: string, name: string) => ({
     id: sku === 'CAD-OLD' ? 'd8572bf0-a12c-426b-8e55-dcc437e48bad' : 'f5a22ee0-c239-47f0-9fe3-6540d2354d90',
     sku, name, unit: 'un', barcode: null, ncm: null, cest: null,
@@ -26,8 +27,11 @@ test('catálogo mantém resultado da busca mais recente quando respostas chegam 
         email: 'gestor@teste.local', name: 'Gestor', roles: ['admin'],
       } })
     }
+    if (pathname === '/api/v1/auth/tenants') {
+      return respond({ items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID })
+    }
     if (pathname === '/api/v1/auth/me') {
-      return respond({ roles: ['admin'], permissions: ['product:read', 'product:write'] })
+      return respond({ tenant_id: tenantID, roles: ['admin'], permissions: ['product:read', 'product:write'] })
     }
     if (pathname === '/api/v1/products' && route.request().method() === 'GET') {
       const q = (searchParams.get('query') ?? '').toLowerCase()
