@@ -87,6 +87,38 @@ func (r *UsersRepo) fallbackCompanyTenantID(ctx context.Context) (string, error)
 	return tenantID, err
 }
 
+// ListActiveTenants never uses the legacy first-company fallback.
+func (r *UsersRepo) ListActiveTenants(ctx context.Context, userID string) ([]authdomain.TenantMembership, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT c.id::text, c.legal_name, COALESCE(c.cnpj::text, '')
+		FROM user_tenants ut
+		JOIN companies c ON c.id=ut.tenant_id
+		JOIN users u ON u.id=ut.user_id
+		WHERE ut.user_id=$1 AND ut.active AND u.active
+		ORDER BY c.legal_name, c.id
+		LIMIT 201
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]authdomain.TenantMembership, 0)
+	for rows.Next() {
+		var item authdomain.TenantMembership
+		if err := rows.Scan(&item.ID, &item.LegalName, &item.CNPJ); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) > 200 {
+		return nil, errors.New("active tenant listing exceeds supported limit")
+	}
+	return items, nil
+}
+
 func (r *UsersRepo) UserHasTenant(ctx context.Context, userID string, tenantID string) (bool, error) {
 	var hasRequestedTenant bool
 	var hasAnyTenant bool

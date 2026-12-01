@@ -9,6 +9,7 @@ import (
 	"log/slog"
 
 	"github.com/example/sistemaemgo/internal/config"
+	authdomain "github.com/example/sistemaemgo/internal/modules/auth/domain"
 	"github.com/example/sistemaemgo/internal/modules/common"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -241,6 +242,17 @@ func (s *AuthService) GetUserPermissions(ctx context.Context, userID string, ten
 		out[p] = true
 	}
 	return out, nil
+}
+
+// ListActiveTenants is discovery only; it cannot issue or rotate a token.
+func (s *AuthService) ListActiveTenants(ctx context.Context, userID, currentTenantID string) ([]authdomain.TenantMembership, error) {
+	if userID == "" || currentTenantID == "" {
+		return nil, common.ErrForbidden
+	}
+	if err := s.ensureUserTenantAccess(ctx, userID, currentTenantID); err != nil {
+		return nil, err
+	}
+	return s.users.ListActiveTenants(ctx, userID)
 }
 
 func (s *AuthService) GetUserInfo(ctx context.Context, userID string, tenantID string) (AuthUserInfo, error) {

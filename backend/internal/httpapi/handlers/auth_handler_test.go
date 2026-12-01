@@ -185,6 +185,10 @@ func (f *logoutUsersRepo) UpdateLastLogin(context.Context, string) error { retur
 func (f *logoutUsersRepo) GetDefaultTenantID(context.Context, string) (string, error) {
 	return "22222222-2222-2222-2222-222222222222", nil
 }
+func (f *logoutUsersRepo) ListActiveTenants(context.Context, string) ([]authdomain.TenantMembership, error) {
+	return []authdomain.TenantMembership{}, nil
+}
+
 func (f *logoutUsersRepo) UserHasTenant(context.Context, string, string) (bool, error) {
 	return true, nil
 }
