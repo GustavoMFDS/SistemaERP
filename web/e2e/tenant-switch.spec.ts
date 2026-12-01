@@ -14,11 +14,13 @@ function unsignedToken(claims: Record<string, unknown>): string {
   return `e2e.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.test`
 }
 
-function pendingOfflineQueueLocks(page: Page): Promise<number> {
+function pendingOfflineQueueLockClientIDs(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
-    if (!navigator.locks) return -1
+    if (!navigator.locks) return []
     const snapshot = await navigator.locks.query()
-    return snapshot.pending.filter((lock) => lock.name === 'sistemaemgo:offline-queue:v1').length
+    return snapshot.pending
+      .filter((lock) => lock.name === 'sistemaemgo:offline-queue:v1')
+      .map((lock) => lock.clientId)
   })
 }
 
@@ -203,23 +205,29 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
     auth.setToken(token)
   }, accessToken)
 
-  await writer.evaluate(async () => {
+  const holdClientID = await writer.evaluate(async () => {
     const queue = await import('/src/lib/offlineQueue.ts')
     const state = window as Window & {
       __queueHoldRelease?: () => void
       __queueHoldReady?: () => void
       __queueHold?: Promise<void>
+      __queueHoldClientID?: string
     }
     let signalReady!: () => void
     const ready = new Promise<void>((resolve) => { signalReady = resolve })
+    state.__queueHoldReady = signalReady
     state.__queueHold = queue.withOfflineQueueLock(async () => {
+      const held = (await navigator.locks.query()).held.find((lock) => lock.name === 'sistemaemgo:offline-queue:v1')
+      if (!held) throw new Error('offline queue lock was not held')
+      state.__queueHoldClientID = held.clientId
       localStorage.setItem('e2e:queue-lock-ready', 'held')
       state.__queueHoldReady?.()
       await new Promise<void>((resolve) => { state.__queueHoldRelease = resolve })
     })
-    state.__queueHoldReady = signalReady
     await ready
+    return state.__queueHoldClientID ?? ''
   })
+  expect(holdClientID).not.toBe('')
 
   const pendingMutation = await writer.evaluate(async () => {
     const queue = await import('/src/lib/offlineQueue.ts')
@@ -232,14 +240,16 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
   })
   expect(pendingMutation).toBe(true)
   // Wait until WebKit exposes the writer's request before queuing the switch.
-  await expect.poll(() => pendingOfflineQueueLocks(writer)).toBe(1)
+  await expect.poll(() => pendingOfflineQueueLockClientIDs(writer)).toEqual([holdClientID])
 
   page.on('dialog', (dialog) => dialog.accept())
   await page.getByLabel('Selecionar empresa').selectOption(destinationTenantID)
   await page.getByRole('button', { name: 'Trocar' }).click()
   await expect(page.getByRole('button', { name: 'Trocando…' })).toBeVisible()
-  await expect.poll(() => pendingOfflineQueueLocks(page)).toBe(2)
-  expect(state.switchCalls).toBe(0)
+  await expect.poll(async () => (await pendingOfflineQueueLockClientIDs(page)).length).toBe(2)
+  const pendingClientIDs = await pendingOfflineQueueLockClientIDs(page)
+  expect(pendingClientIDs[0]).toBe(holdClientID)
+  expect(pendingClientIDs[1]).not.toBe(holdClientID)
 
   await writer.evaluate(() => {
     const state = window as Window & { __queueHoldRelease?: () => void }
@@ -249,8 +259,13 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
     const state = window as Window & { __queueMutation?: Promise<string> }
     return state.__queueMutation
   })
-  await expect(page.getByRole('alert')).toContainText('1 registro(s) na fila atual')
+  const [writerQueueCount, switcherQueueCount] = await Promise.all([
+    writer.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount()),
+    page.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount()),
+  ])
+  console.log(`[tenant-switch queue] writer=${writerQueueCount} switcher=${switcherQueueCount} switchCalls=${state.switchCalls}`)
   expect(state.switchCalls).toBe(0)
+  await expect(page.getByRole('alert')).toContainText('1 registro(s) na fila atual')
 
   await writer.evaluate(async (id) => {
     const queue = await import('/src/lib/offlineQueue.ts')
