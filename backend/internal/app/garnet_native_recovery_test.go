@@ -15,6 +15,7 @@ import (
 
 	"github.com/example/sistemaemgo/internal/config"
 	"github.com/example/sistemaemgo/internal/httpapi/middleware"
+	authapp "github.com/example/sistemaemgo/internal/modules/auth/application"
 	authinfra "github.com/example/sistemaemgo/internal/modules/auth/infrastructure"
 	"github.com/redis/go-redis/v9"
 )
@@ -60,6 +61,7 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 		t.Fatal("native Garnet authenticated TLS connection failed")
 	}
 
+	verifySessionFamilyRecovery(t, ctx, client, phase, id)
 	store := authinfra.NewRefreshTokenStore(client)
 	user := "ci-user-" + id
 	active, used, revoked := id+":active", id+":used", id+":revoked"
@@ -189,4 +191,44 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 	if allowed, err := middleware.AllowRateLimit(ctx, nil, "garnet_recovery_contract", id, limit, window, true); allowed || !errors.Is(err, middleware.ErrRateLimitUnavailable) {
 		t.Fatal("security limiter accepted a missing backend")
 	}
+}
+
+// verifySessionFamilyRecovery uses the same isolated TLS/AOF fixture as the
+// refresh-token contract. After hard restart, the old generation must stay
+// fenced and the replacement must remain revocable.
+func verifySessionFamilyRecovery(t *testing.T, ctx context.Context, client *redis.Client, phase, id string) {
+	t.Helper()
+	store := authinfra.NewRedisSessionStore(client)
+	first := authapp.SessionState{SessionScope: authapp.SessionScope{
+		FamilyID: id + ":family", UserID: "ci-user-" + id, TenantID: "tenant-a", Generation: 1,
+	}, RefreshID: id + ":initial"}
+	next := first
+	next.TenantID, next.Generation, next.RefreshID = "tenant-b", 2, id+":next"
+	other := first
+	other.FamilyID = id + ":independent"
+	check := func(want bool, op func() (bool, error)) {
+		t.Helper()
+		got, err := op()
+		if err != nil || got != want {
+			t.Fatalf("native session family contract: got=%v want=%v err=%v", got, want, err)
+		}
+	}
+	if phase == "write" {
+		check(true, func() (bool, error) { return store.Create(ctx, first, 300*time.Second) })
+		check(false, func() (bool, error) { return store.Create(ctx, first, 300*time.Second) })
+		check(true, func() (bool, error) { return store.Create(ctx, other, 300*time.Second) })
+		check(true, func() (bool, error) { return store.Transition(ctx, first, next, 300*time.Second) })
+	}
+	check(false, func() (bool, error) { return store.Active(ctx, first.SessionScope) })
+	check(false, func() (bool, error) { return store.Transition(ctx, first, next, 300*time.Second) })
+	check(false, func() (bool, error) { return store.Revoke(ctx, first) })
+	check(true, func() (bool, error) { return store.Active(ctx, next.SessionScope) })
+	check(true, func() (bool, error) { return store.Active(ctx, other.SessionScope) })
+	if phase == "verify" {
+		check(true, func() (bool, error) { return store.Revoke(ctx, next) })
+		check(false, func() (bool, error) { return store.Active(ctx, next.SessionScope) })
+		check(true, func() (bool, error) { return store.Active(ctx, other.SessionScope) })
+		check(true, func() (bool, error) { return store.Revoke(ctx, other) })
+	}
+	t.Log("PASS: native Garnet session family generation contract: " + phase)
 }
