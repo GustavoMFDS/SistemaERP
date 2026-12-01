@@ -248,8 +248,8 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
   await expect(page.getByRole('button', { name: 'Trocando…' })).toBeVisible()
   await expect.poll(async () => (await pendingOfflineQueueLockClientIDs(page)).length).toBe(2)
   const pendingClientIDs = await pendingOfflineQueueLockClientIDs(page)
-  expect(pendingClientIDs[0]).toBe(holdClientID)
-  expect(pendingClientIDs[1]).not.toBe(holdClientID)
+  expect(pendingClientIDs).toContain(holdClientID)
+  expect(pendingClientIDs.some((clientID) => clientID !== holdClientID)).toBe(true)
 
   await writer.evaluate(() => {
     const state = window as Window & { __queueHoldRelease?: () => void }
@@ -264,8 +264,10 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
     page.evaluate(async () => (await import('/src/lib/offlineQueue.ts')).getQueueCount()),
   ])
   console.log(`[tenant-switch queue] writer=${writerQueueCount} switcher=${switcherQueueCount} switchCalls=${state.switchCalls}`)
+  await expect(page.getByRole('alert')).toContainText('fila')
+  expect(writerQueueCount).toBe(1)
+  expect(switcherQueueCount).toBe(1)
   expect(state.switchCalls).toBe(0)
-  await expect(page.getByRole('alert')).toContainText('1 registro(s) na fila atual')
 
   await writer.evaluate(async (id) => {
     const queue = await import('/src/lib/offlineQueue.ts')

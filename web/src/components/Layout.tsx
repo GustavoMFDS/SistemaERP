@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APIError, apiJson, errorMessage, runAuthTransition } from '../lib/api'
 import { clearCashSessionId, clearScopedStorage, clearToken, getToken, hasUsableAccessToken, setToken, tokenScope } from '../lib/auth'
-import { getLegacyQueueCount, getQueueSummary, withOfflineQueueLock } from '../lib/offlineQueue'
+import { getLegacyQueueCount, getQueueSummary, hasPendingOfflineQueueLockRequests, withOfflineQueueLock } from '../lib/offlineQueue'
 import { useInstallApp } from '../lib/installApp'
 import { APP_BRAND_NAME } from '../lib/brand'
 
@@ -130,6 +130,9 @@ export default function Layout() {
     setSwitchingTenant(true)
     try {
       const switched = await withOfflineQueueLock(async () => {
+        if (await hasPendingOfflineQueueLockRequests()) {
+          throw new Error('A troca está bloqueada: há uma atualização da fila pendente em outra aba. Aguarde a conclusão e tente novamente.')
+        }
         const legacy = getLegacyQueueCount()
         const queued = getQueueSummary().total
         if (legacy > 0 || queued > 0) {

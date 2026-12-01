@@ -45,6 +45,12 @@ export async function withOfflineQueueLock<T>(work: () => T | Promise<T>, requir
   return navigator.locks.request(OFFLINE_QUEUE_LOCK, async () => await work())
 }
 
+export async function hasPendingOfflineQueueLockRequests(): Promise<boolean> {
+  if (!navigator.locks) return false
+  const snapshot = await navigator.locks.query()
+  return snapshot.pending?.some((lock) => lock.name === OFFLINE_QUEUE_LOCK) ?? false
+}
+
 function safeJsonParse<T>(raw: string | null): T | null {
   if (!raw) return null
   try {
