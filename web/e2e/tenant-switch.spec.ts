@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures'
-import type { BrowserContext } from '@playwright/test'
+import type { BrowserContext, Page } from '@playwright/test'
 
 const sourceTenantID = 'e2e-source-tenant'
 const destinationTenantID = 'e2e-destination-tenant'
@@ -12,6 +12,14 @@ function decodeClaims(token: string): Record<string, unknown> {
 
 function unsignedToken(claims: Record<string, unknown>): string {
   return `e2e.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.test`
+}
+
+function pendingOfflineQueueLocks(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    if (!navigator.locks) return -1
+    const snapshot = await navigator.locks.query()
+    return snapshot.pending.filter((lock) => lock.name === 'sistemaemgo:offline-queue:v1').length
+  })
 }
 
 async function installAuthMocks(context: BrowserContext) {
@@ -223,11 +231,14 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
     return true
   })
   expect(pendingMutation).toBe(true)
+  // Wait until WebKit exposes the writer's request before queuing the switch.
+  await expect.poll(() => pendingOfflineQueueLocks(writer)).toBe(1)
 
   page.on('dialog', (dialog) => dialog.accept())
   await page.getByLabel('Selecionar empresa').selectOption(destinationTenantID)
   await page.getByRole('button', { name: 'Trocar' }).click()
   await expect(page.getByRole('button', { name: 'Trocando…' })).toBeVisible()
+  await expect.poll(() => pendingOfflineQueueLocks(page)).toBe(2)
   expect(state.switchCalls).toBe(0)
 
   await writer.evaluate(() => {
