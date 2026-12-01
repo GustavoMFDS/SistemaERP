@@ -14,6 +14,7 @@ has no PR or current-head CI yet, so it is not approved for installation.
 | Integration branch | `codex/integration-212-215-20261101` |
 | Local candidate branch | `codex/pr270-multicompany-final-20261201` |
 | Candidate code SHA tested locally | `2ba5e18203e6a407f565642f6a4134869e1924ee` |
+| Existing auth candidate preserved | `agent/pr270-session-auth-wiring-local-20261201` at `467c505b9c8e878fe5bfb2c85f914bcd11de86eb` is an ancestor of this candidate. |
 | Playwright tenant-switch spec SHA tested locally | `253c544c` |
 | Playwright cross-engine selection SHA | `2605ca87` |
 | Foundation base | `2601ec3e0026fae9016d07fabdff8798bac2c650` |
