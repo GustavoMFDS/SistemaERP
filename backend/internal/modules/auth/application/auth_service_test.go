@@ -244,6 +244,13 @@ func (f *fakeUsersRepo) ListUserRoles(ctx context.Context, userID string, tenant
 	return f.roles, nil
 }
 
+func (f *fakeUsersRepo) ListActiveTenants(_ context.Context, userID string) ([]authdomain.TenantMembership, error) {
+	if userID != f.user.ID {
+		return nil, common.ErrForbidden
+	}
+	return []authdomain.TenantMembership{{ID: f.tenantID}, {ID: "tenant-2"}}, nil
+}
+
 func (f *fakeUsersRepo) UserHasTenant(ctx context.Context, userID string, tenantID string) (bool, error) {
 	if f.tenantAllowed != nil {
 		return *f.tenantAllowed, nil
@@ -324,5 +331,22 @@ func TestPasswordResetInvalidatesBothAccessAndRefreshTokens(t *testing.T) {
 	}
 	if _, _, err := svc.ValidateToken(context.Background(), next.AccessToken); err != nil {
 		t.Fatalf("new access token should contain new auth version: %v", err)
+	}
+}
+
+func TestListActiveTenantsRequiresCurrentMembership(t *testing.T) {
+	users := &fakeUsersRepo{user: authdomain.User{ID: "user-1"}, tenantID: "tenant-1"}
+	store := newFakeRefreshStore()
+	svc := NewAuthService(testAuthConfig(), users, store, nil)
+	items, err := svc.ListActiveTenants(context.Background(), "user-1", "tenant-1")
+	if err != nil || len(items) != 2 || items[0].ID != "tenant-1" || items[1].ID != "tenant-2" {
+		t.Fatalf("unexpected membership list: %+v, err=%v", items, err)
+	}
+	items, err = svc.ListActiveTenants(context.Background(), "user-1", "unlinked")
+	if err != common.ErrForbidden || len(items) != 0 {
+		t.Fatalf("invalid current membership accepted: %+v, err=%v", items, err)
+	}
+	if len(store.tokens) != 0 {
+		t.Fatal("read-only discovery issued a refresh token")
 	}
 }

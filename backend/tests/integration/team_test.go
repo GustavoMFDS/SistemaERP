@@ -166,6 +166,22 @@ func TestStaffInviteActivationRBACAndTenantRevocation(t *testing.T) {
 	if err != nil || has {
 		t.Fatalf("employee leaked to tenant B: %v %v", has, err)
 	}
+	memberships, err := repo.ListActiveTenants(ctx, staffID)
+	if err != nil || len(memberships) != 1 || memberships[0].ID != tenantA {
+		t.Fatalf("staff membership discovery leaked another company: %+v err=%v", memberships, err)
+	}
+	ownerMemberships, err := repo.ListActiveTenants(ctx, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundA, foundB := false, false
+	for _, membership := range ownerMemberships {
+		foundA = foundA || membership.ID == tenantA
+		foundB = foundB || membership.ID == tenantB
+	}
+	if !foundA || !foundB {
+		t.Fatal("explicitly linked companies missing from owner discovery")
+	}
 	if err := svc.UpdateMember(ctx, tenantB, ownerID, staffID, "manager", nil, "", "", ""); !errors.Is(err, common.ErrNotFound) {
 		t.Fatalf("cross-company role change was allowed: %v", err)
 	}
@@ -219,6 +235,10 @@ func TestStaffInviteActivationRBACAndTenantRevocation(t *testing.T) {
 	has, err = repo.UserHasTenant(ctx, staffID, tenantA)
 	if err != nil || has {
 		t.Fatalf("disabled membership still authorizes existing token: %v %v", has, err)
+	}
+	memberships, err = repo.ListActiveTenants(ctx, staffID)
+	if err != nil || len(memberships) != 0 {
+		t.Fatalf("suspended membership listed: %+v err=%v", memberships, err)
 	}
 	// Development's legacy tenant fallback must not resurrect an employee
 	// suspended from the only company to which the identity is linked.

@@ -70,6 +70,16 @@ Response:
 
 
 `permissions` reflects the effective tenant-scoped RBAC for the tenant in the current access token. It is useful for UI capability hints; protected endpoints still enforce permissions server-side.
+### GET `/auth/tenants`
+
+Requires the current authenticated access token. Returns `items` (company ID,
+legal name and CNPJ) for the caller's explicit active memberships, plus
+`current_tenant_id` from the authenticated token. No account linking, token
+issuance, company switching or business-data access occurs. Disabled links
+and companies belonging solely to other users are excluded. Legacy development
+fallback does not create a listed membership. The endpoint is non-cacheable
+and refuses lists above 200 rather than returning an incomplete list.
+
 ## Funcionários — administração restrita por CNPJ
 
 A migration `0033_staff_invitations` adiciona convites com hash de token,

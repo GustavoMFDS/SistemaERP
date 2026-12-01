@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/example/sistemaemgo/internal/httpapi/middleware"
 	"github.com/example/sistemaemgo/internal/modules/audit"
 	authapp "github.com/example/sistemaemgo/internal/modules/auth/application"
+	"github.com/example/sistemaemgo/internal/modules/common"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -176,6 +178,25 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, info)
+}
+
+func (h *AuthHandler) Tenants(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	au, ok := middleware.GetAuthUser(r.Context())
+	if !ok {
+		writeError(w, r, http.StatusUnauthorized, "authentication_error", "nao autenticado", nil)
+		return
+	}
+	items, err := h.auth.ListActiveTenants(r.Context(), au.UserID, au.TenantID)
+	if err != nil {
+		if errors.Is(err, common.ErrForbidden) {
+			writeError(w, r, http.StatusForbidden, "authorization_error", "acesso negado", nil)
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, "internal_error", "nao foi possivel consultar empresas", nil)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "current_tenant_id": au.TenantID})
 }
 
 func publicTokenResponse(resp authapp.TokenResponse) map[string]any {

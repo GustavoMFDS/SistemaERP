@@ -50,6 +50,7 @@ func NewRouter(cfg config.Config, mods *modules.Modules, logger *slog.Logger) ht
 		api.With(authLoginLimit, trustedOrigin).Post("/staff/accept-invite", h.Team.Accept)
 		api.With(authLoginLimit, trustedOrigin).Post("/staff/complete-password-reset", h.Team.CompletePasswordReset)
 		api.With(middleware.AuthJWT(cfg, mods.Auth, logger)).Get("/auth/me", h.Auth.Me)
+		api.With(middleware.AuthJWT(cfg, mods.Auth, logger)).Get("/auth/tenants", h.Auth.Tenants)
 
 		api.Group(func(pr chi.Router) {
 			pr.Use(middleware.AuthJWT(cfg, mods.Auth, logger))
