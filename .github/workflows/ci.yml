@@ -2302,7 +2302,8 @@ jobs:
         run: |
           npm install --global npm@11.6.1
           npm ci
-          npx playwright install chromium firefox webkit
+          npx playwright install chromium firefox
+          npx playwright install --with-deps webkit
       - name: Start frontend
         working-directory: web
         env:
