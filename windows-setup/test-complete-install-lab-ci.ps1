@@ -86,7 +86,7 @@ function Get-SafeStartupEvent([string[]]$Values) {
     # Only the exact vocabulary emitted by startup_diagnostic_sink.go.
     $pattern='^Esterium startup failure: code=31 stage=redis-security substage=(backend|refresh-persistence|refresh-user-isolation|refresh-atomic-consume|rate-limit-atomic|session-family-create|session-family-scope|session-family-transition|session-family-revoke|unclassified) reason=(missing|invariant|backend-error|deadline|canceled|certificate-validation|redis-response|tls-protocol|transport-transient|unclassified)$'
     foreach ($value in $Values) {
-        if ($value -cmatch $pattern) { $value }
+        if ($value -cmatch $pattern -or $value -cmatch '^Esterium Redis startup pool observation: elapsed_ms=[0-9]{1,13} allowed=[0-4] failures=[0-4] completed_waits=[0-9]{1,10} wait_ms=[0-9]{1,13} pool_timeouts=[0-9]{1,10} misses=[0-9]{1,10} unusable=[0-9]{1,10} stale=[0-9]{1,10}$') { $value }
     }
 }
 function Write-InstallStartupFailureEvidence([DateTime]$Since,[string]$EvidenceDir) {
@@ -158,7 +158,8 @@ function Write-RateLimitDiagnostic([string]$Origin) {
                 $body=$response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
                 $safePattern='^sistemaemgo_security_rate_limit_backend_failures_total\{policy="(?:auth_login|auth_login_identifier|auth_login_ip_identifier|auth_refresh|auth_logout|sales_create|product_import|fiscal|startup_contract|other)",reason="(?:deadline|canceled|unavailable|backend-error)"\} [0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
                 $durationPattern='^sistemaemgo_security_rate_limit_backend_duration_seconds_(?:bucket\{le="(?:0\.005|0\.025|0\.05|0\.1|0\.15|0\.2|0\.5|1|\+Inf)",|(?:count|sum)\{)outcome="(?:ok|deadline|canceled|unavailable|backend-error)",policy="(?:auth_login|auth_login_identifier|auth_login_ip_identifier|auth_refresh|auth_logout|sales_create|product_import|fiscal|startup_contract|other)",pool="(?:available|busy)"\} [0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
-                $lines=@($body -split '\r?\n' | Where-Object {$_ -cmatch $safePattern -or $_ -cmatch $durationPattern})
+                $poolPattern='^sistemaemgo_security_rate_limit_failure_pool_observations_total\{policy="(?:auth_login|auth_login_identifier|auth_login_ip_identifier|auth_refresh|auth_logout|sales_create|product_import|fiscal|startup_contract|other)",reason="(?:deadline|canceled|unavailable|backend-error)",signal="(?:completed_wait|pool_timeout|miss|unusable|stale|none)"\} [0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$'
+                $lines=@($body -split '\r?\n' | Where-Object {$_ -cmatch $safePattern -or $_ -cmatch $durationPattern -or $_ -cmatch $poolPattern})
                 if($lines.Count){
                     $lines | ForEach-Object { Write-Output ('RATE-LIMIT-DIAGNOSTIC: '+$_) }
                 }else{Write-Output 'RATE-LIMIT-DIAGNOSTIC: no matching counter samples.'}

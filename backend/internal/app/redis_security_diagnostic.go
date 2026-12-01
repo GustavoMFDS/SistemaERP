@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/example/sistemaemgo/internal/platform/redisdiag"
 	"sync/atomic"
+	"time"
 )
 
 // Only these fixed labels may leave the security probe in startup diagnostics.
@@ -11,6 +14,7 @@ type redisSecurityProbeError struct {
 	stage  string
 	reason string
 	cause  error
+	rate   *rateProbeObservation
 }
 
 func (e *redisSecurityProbeError) Error() string {
@@ -79,4 +83,32 @@ func RedisSecurityDiagnostic(err error) (string, string) {
 		return "", ""
 	}
 	return e.stage, e.reason
+}
+
+type rateProbeObservation struct {
+	pool              redisdiag.PoolObservation
+	elapsedMillis     uint64
+	allowed, failures uint32
+}
+
+func withRateProbeObservation(err error, pool redisdiag.PoolObservation, elapsed time.Duration, allowed, failures int32) error {
+	var e *redisSecurityProbeError
+	if errors.As(err, &e) && e != nil && e.stage == "rate-limit-atomic" && elapsed >= 0 && allowed >= 0 && allowed <= 4 && failures >= 0 && failures <= 4 {
+		copy := *e
+		copy.rate = &rateProbeObservation{pool: pool, elapsedMillis: uint64(elapsed / time.Millisecond), allowed: uint32(allowed), failures: uint32(failures)}
+		return &copy
+	}
+	return err
+}
+
+// RedisSecurityPoolDiagnostic exposes only numeric observations from the
+// startup limiter window. These are client-wide deltas, not causal attribution.
+func RedisSecurityPoolDiagnostic(err error) string {
+	stage, _ := RedisSecurityDiagnostic(err)
+	var e *redisSecurityProbeError
+	if stage != "rate-limit-atomic" || !errors.As(err, &e) || e == nil || e.rate == nil {
+		return ""
+	}
+	r := e.rate
+	return fmt.Sprintf("Esterium Redis startup pool observation: elapsed_ms=%d allowed=%d failures=%d completed_waits=%d wait_ms=%d pool_timeouts=%d misses=%d unusable=%d stale=%d", r.elapsedMillis, r.allowed, r.failures, r.pool.Waits, r.pool.WaitMillis, r.pool.Timeouts, r.pool.Misses, r.pool.Unusable, r.pool.Stale)
 }

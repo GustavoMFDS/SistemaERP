@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/example/sistemaemgo/internal/app"
@@ -45,5 +46,10 @@ func emitStartupDiagnostic(ctx context.Context, message string) error {
 
 func publishRedisStartupDiagnostic(ctx context.Context, err error) error {
 	substage, reason := app.RedisSecurityDiagnostic(err)
-	return emitStartupDiagnostic(ctx, redisStartupDiagnosticMessage(app.StartupStageOf(err), substage, reason))
+	stage := app.StartupStageOf(err)
+	primary := emitStartupDiagnostic(ctx, redisStartupDiagnosticMessage(stage, substage, reason))
+	if stage != app.StartupRedisSecurity {
+		return primary
+	}
+	return errors.Join(primary, emitStartupDiagnostic(ctx, app.RedisSecurityPoolDiagnostic(err)))
 }
