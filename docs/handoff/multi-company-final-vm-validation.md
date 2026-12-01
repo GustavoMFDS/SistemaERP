@@ -3,11 +3,11 @@
 **Status: BLOCKED — NOT READY FOR FINAL VM VALIDATION**
 
 This handoff records the published candidate and the evidence available on
-2026-12-01. Draft PR #275 is open on the published branch. Automated gates for
-the candidate code SHA below passed after a failed-job-only E2E retry; details
-and the first-attempt failure are recorded here. Manual Windows VM validation
-has not been run and remains separate owner homologation. CI artifacts are
-temporary evidence and are not approved for a manual install.
+2026-12-01. Draft PR #275 is open on the published branch. Automated CI and
+Windows Setup gates passed for the candidate code SHA below, with four
+documented skips. Manual Windows VM validation has not been run and remains
+separate owner homologation. CI artifacts are temporary evidence and are not
+approved for a manual install.
 
 ## Candidate identification
 
@@ -15,15 +15,15 @@ temporary evidence and are not approved for a manual install.
 |---|---|
 | Repository | [`GustavoMFDS/SistemaERP`](https://github.com/GustavoMFDS/SistemaERP) |
 | Integration branch | `codex/integration-212-215-20261101` |
-| Local candidate branch | `codex/pr270-multicompany-final-20261201` |
-| Published candidate code SHA validated by current-head gates | `588f0bc85087cb83bce180113f5bd9f89cd16c08` |
+| Published candidate branch | `codex/pr270-multicompany-final-20261201` |
+| Published candidate code SHA validated by current-head gates | `30832a2ecdb2c209079a1a31a404f836731581f4` |
 | Existing auth candidate preserved | `agent/pr270-session-auth-wiring-local-20261201` at `467c505b9c8e878fe5bfb2c85f914bcd11de86eb` is an ancestor of this candidate. |
 | Playwright tenant-switch spec SHA tested locally | `253c544c` |
 | Playwright cross-engine selection SHA | `2605ca87` |
 | Foundation base | `2601ec3e0026fae9016d07fabdff8798bac2c650` |
 | Candidate PR | [#275 — secure multi-company session switch](https://github.com/GustavoMFDS/SistemaERP/pull/275), open draft; base `codex/integration-212-215-20261101`. |
 | Application version | `APP_VERSION` defaults to `dev`; release version not assigned |
-| CI installer artifact | Windows Setup run [46684844450](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46684844450) produced `esterium-vm-lab-installer` (artifact archive SHA-256 `909dd717d2a191c009cc6b93977e97eb00363601ce9c0058f9a5dbf8c4a22f21`, expires 2026-12-08). This identifies the GitHub artifact archive, not the contained installer. Independent provenance and package signature/hash checks are still required before any manual VM install. |
+| CI installer artifact | Windows Setup run [46699806102](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46699806102) produced `esterium-vm-lab-installer` (artifact archive SHA-256 `bab34c7b0b59ff3654322a62978d7b8287852939a0cc27efd35eb3039275736c`, expires 2026-12-08). This identifies the GitHub artifact archive, not the contained installer. Independent provenance and package signature/hash checks are still required before any manual VM install. |
 | Main branch | Untouched |
 
 PRs already integrated into the Foundation:
@@ -43,14 +43,14 @@ per-company cash-context checks on top of that Foundation.
 - [CI run 46573227390](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46573227390): 21/21 jobs passed. This includes the disposable integration and E2E jobs, native Garnet AOF recovery, and Windows EDB smoke coverage.
 - [Windows Setup run 46573227458](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46573227458): 6 passed, 4 skipped. EDB first install, ZIP first install, ZIP preview, app-update verification, and aggregate OSS component gate passed. Skipped: `postgresql-oss-binaries-smoke`, `garnet-oss-real-tls-aof-smoke`, `postgres-oss-tls-schema-smoke`, and `unsigned-real-readonly-plan`.
 
-These results validate the Foundation SHA above, not the local candidate.
+These results validate the Foundation SHA above, not the published candidate.
 
-### Published candidate code SHA `588f0bc8`
+### Published candidate code SHA `30832a2e`
 
-- [CI run 46684843837](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46684843837): all 21 jobs succeeded after retrying only the failed job. This includes backend, frontend, security, disposable PostgreSQL/Redis integration, and E2E.
-- `E2E disposable run 1` passed with 229 tests and 6 skips. The first `E2E disposable run 2` attempt failed WebKit test `tenant switch rechecks a queue mutation waiting in another tab` because the expected queue alert was absent; 228 tests passed and 6 were skipped. The failed-job-only retry passed with 229 tests and 6 skips. The inconsistent outcome remains unexplained; no application or test change was made for the retry.
-- [Windows Setup run 46684844450](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46684844450): 6 passed, 4 skipped. EDB first install, ZIP first install, integrated ZIP preview, app-update verification, and the aggregate OSS component gate passed. Skipped: `postgresql-oss-binaries-smoke`, `garnet-oss-real-tls-aof-smoke`, `postgres-oss-tls-schema-smoke`, and `unsigned-real-readonly-plan`.
-- The real PostgreSQL/Redis auth lifecycle passed in CI. Security reported zero npm audit vulnerabilities. These workflow results validate candidate code SHA `588f0bc8`, not the separate manual Windows VM procedure below.
+- [CI run 46699806147](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46699806147): 21/21 jobs succeeded. This includes backend, frontend, security, disposable PostgreSQL/Redis integration, and both E2E jobs.
+- `E2E disposable run 1` and `E2E disposable run 2` each passed with 229 tests and 6 skips. The cross-tab queue test now waits until the writer's lock request is visible before requesting the tenant switch, then verifies that the writer request is first in the same-resource pending queue. In all three browser executions per job, logs recorded one queued item in both tabs and `switchCalls=0`. Earlier WebKit failures on heads `588f0bc8` and `634c02f4` point to a test-start ordering gap; no production code change was needed. The [W3C Web Locks API](https://www.w3.org/TR/web-locks/) specifies per-resource request ordering.
+- [Windows Setup run 46699806102](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46699806102): 6 passed, 4 skipped. EDB first install, ZIP first install, integrated ZIP preview, app-update verification, and the aggregate OSS component gate passed. Skipped: `postgresql-oss-binaries-smoke`, `garnet-oss-real-tls-aof-smoke`, `postgres-oss-tls-schema-smoke`, and `unsigned-real-readonly-plan`.
+- The real PostgreSQL/Redis auth lifecycle passed in CI. Security reported zero npm audit vulnerabilities. These workflow results validate candidate code SHA `30832a2e`, not the separate manual Windows VM procedure below.
 
 ### Earlier local validation code SHA `2ba5e182`
 
@@ -72,7 +72,6 @@ code SHA, but do not replace the manual Windows VM homologation.
 - [Issue #273](https://github.com/GustavoMFDS/SistemaERP/issues/273) remains open. EDB/ZIP first-install and update gates passed on the current candidate, but the earlier Garnet deadline root cause is still unknown. Do not claim it is fixed.
 - No owner-run Windows VM setup, service recovery, backup, or restore result exists. Automated EDB/ZIP and app-update checks do not substitute for that homologation.
 - No local PostgreSQL/Redis runtime validation was possible: Docker engine was unavailable, the installed Redis executable failed before startup with a Windows DLL relocation error, and no pinned Garnet bundle was staged. The tagged fixture compiled but skipped; do not treat that as integration evidence.
-- The failed first E2E2 WebKit attempt and successful retry show an inconsistent result for the cross-tab queue-guard test. Its root cause remains unknown; keep the behavior under review rather than treating one retry as a code fix.
 - PR #275 remains a draft; no review or merge decision exists.
 - Old JWTs without session family/generation claims require an explicit login. Do not mix old and new backend replicas during rollout. Preserve offline sales and cash state through an upgrade; never clear or replay them to recover authentication.
 
