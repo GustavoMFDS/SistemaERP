@@ -17,8 +17,8 @@
 | Commit dos testes focais REV-02 | `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
 | Migrações SQL | Sem alterações; fixture exige schema 56 ou superior e mantém as migrations idênticas |
 | Head publicado | Branch existente do PR #276; SHA exato permanece nos metadados do PR. Este handoff é documental; código/testes focais seguem em `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
-| CI geral hospedado | PASS — [CI #46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun no head documental `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21 no código/teste `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
-| Gate Windows hospedado | PASS — [Windows Setup #543](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714663), 6 success/4 skipped por condições da PR, head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#539](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46946970360) também passou no head `d5c0eb5b2e69535e6f6e540b805e8f951fa71d3c`; [#538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [run de PR](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612) passaram no código/teste `64bfbf10` |
+| CI geral hospedado | PASS — [CI #46959095803](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095803), 21/21 no head `2b07cda6c82b5aabc8a01229975e3c41472bda5c`; [#46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun no head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21 no código/teste `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
+| Gate Windows hospedado | PASS — [Windows Setup #544](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095809), 6 success/4 skipped no head `2b07cda6c82b5aabc8a01229975e3c41472bda5c`, tentativa 2; tentativa 1 falhou em uma rota Playwright no EDB e rerun passou. [#543](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714663) passou 6/4 no head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#539](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46946970360) passou no head `d5c0eb5b2e69535e6f6e540b805e8f951fa71d3c`; [#538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [run de PR](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612) passaram no código/teste `64bfbf10` |
 | VM/VirtualBox e ERP existente | Não acessados nem modificados; nenhuma instalação local foi executada |
 | `main` | Intocada |
 
@@ -26,13 +26,19 @@ O commit funcional parte da árvore do recurso já integrado ao Foundation. O PR
 está fechado/mergeado; seus hashes e artefatos são evidência histórica, não mídia
 para esta homologação. O CI geral #46941726464 passou 21/21 no head de código e
 testes `64bfbf10b14309dca511a2ced6d3495a49d2ce35`; o CI #46951714782 passou 21/21
-no head documental `b7ee4e3ebe0912c52df523acc187d080223ce197`. Na primeira tentativa
-desse último run, o job E2E 1 atingiu o timeout de 25 minutos durante a instalação
+no head documental `b7ee4e3ebe0912c52df523acc187d080223ce197`; o CI #46959095803
+passou 21/21 no head `2b07cda6c82b5aabc8a01229975e3c41472bda5c`. Na primeira tentativa
+do #46951714782, o job E2E 1 atingiu o timeout de 25 minutos durante a instalação
 das dependências do WebKit via Playwright e foi cancelado; o rerun somente dos jobs
 cancelados passou no mesmo SHA, incluindo instalação e execução E2E. O Windows Setup
-#543 também passou no SHA exato `b7ee4e3ebe0912c52df523acc187d080223ce197`, com seis
-jobs aplicáveis verdes e quatro opt-ins condicionais skipped. O #539 passou no SHA
-exato #d5; #538 e o run de PR #46941726612 passaram no código/teste `64bfbf10`.
+#543 passou 6/4 no SHA `b7ee4e3ebe0912c52df523acc187d080223ce197`. No #544, primeira
+tentativa no SHA `2b07cda6c82b5aabc8a01229975e3c41472bda5c` falhou quando Playwright
+não encontrou o heading `Nota fiscal da loja`; diagnóstico também registrou uma
+falha `auth_refresh` por deadline e sinal stale. Rerun no mesmo SHA passou: 8 testes
+passaram, 4 foram skipped, sem deadline; update assinado e agregador também passaram.
+Run terminou `success` na tentativa 2. Causa da falha inicial não estabelecida;
+nenhum código foi alterado e #273 segue aberto. O #539 passou no SHA exato #d5;
+#538 e o run de PR #46941726612 passaram no código/teste `64bfbf10`.
 `unsigned-real-readonly-plan` e os opt-ins independentes ficaram `skipped` pelas
 condições/inputs; nenhum workflow foi alterado. O run #537, iniciado antes de incluir
 a integração REV-02, foi cancelado como supersedido e não conta como evidência.
@@ -55,7 +61,8 @@ estabelecida.
 | Playwright e navegador instalado | PASS no laboratório Windows #539 para ZIP e EDB | `npm run test:e2e -- --list` local descobriu 238 casos/94 arquivos; suíte local não executada |
 | `test:assets` + `test:brand` | PASS | Ícones/manifesto e metadados compilados conferidos |
 | Parser PowerShell + `git diff --check` + gofmt | PASS | Sintaxe/whitespace; não equivale a assinatura ou Apply |
-| CI geral no head documental e no código/testes | PASS — [CI #46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun, `pull_request`, SHA `b7ee4e3ebe0912c52df523acc187d080223ce197`; [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, SHA `64bfbf10b14309dca511a2ced6d3495a49d2ce35` | Primeiro job E2E 1 foi cancelado pelo timeout de 25 min durante instalação WebKit; rerun de jobs cancelados passou. Nenhum workflow foi alterado |
+| CI geral nos heads documentais e no código/testes | PASS — [CI #46959095803](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095803), 21/21, `pull_request`, SHA `2b07cda6c82b5aabc8a01229975e3c41472bda5c`; [#46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun, SHA `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, SHA `64bfbf10b14309dca511a2ced6d3495a49d2ce35` | Primeiro E2E 1 em #46951714782 foi cancelado pelo timeout de 25 min durante instalação WebKit; rerun passou. Nenhum workflow foi alterado |
+| Windows Setup no head documental atual | PASS — [#544](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095809), `pull_request`, tentativa 2, 6 success/4 skipped, SHA `2b07cda6c82b5aabc8a01229975e3c41472bda5c` | Primeira tentativa falhou em uma asserção Playwright e observou um deadline `auth_refresh`; rerun passou 8/12 testes de navegador (4 skipped), rehearsal de update e gate agregado. Causa inicial continua desconhecida; #273 permanece pendente |
 
 ## Resolução da revisão de aceite (#276)
 
