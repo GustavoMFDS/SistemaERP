@@ -91,7 +91,7 @@ func runServer(parent context.Context, mode startupMode, ready func()) uint32 {
 	}
 	if mode == startupDependencyCheck {
 		if depErr := app.CheckLocalDependencies(ctx, cfg); depErr != nil {
-			logger.Error("local dependency check failed", slog.Any("err", depErr))
+			logDependencyCheckFailure(logger, depErr)
 			return exitDependencies
 		}
 		logger.Info("PostgreSQL schema and Redis atomic security checks passed; server not started")

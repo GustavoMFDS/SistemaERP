@@ -44,6 +44,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $tools 'esterium-pg-tls-certgen.exe'), 'synthetic-signer-never-executed')
     [IO.File]::WriteAllText((Join-Path $tools 'esterium-lan-tls-preflight.exe'), 'synthetic-signer-never-executed')
     [IO.File]::WriteAllText((Join-Path $tools 'esterium-bootstrap-admin.exe'), 'synthetic-CLI-never-executed')
+    [IO.File]::WriteAllText((Join-Path $tools 'esterium-provision-homologation.exe'), 'synthetic-CLI-never-executed')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage-esterium-postgres-backup-role.sql') -Destination (Join-Path $tools 'stage-esterium-postgres-backup-role.sql')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../backend/seed/seed.prod.sql') -Destination (Join-Path $tools 'seed.prod.sql')
     foreach ($name in @(
@@ -62,6 +63,7 @@ try {
     'check-esterium-windows-host.ps1',
     'unregister-esterium-windows-service.ps1',
     'check-esterium-local-dependencies.ps1',
+    'check-esterium-installed-dependencies.ps1',
     'check-esterium-lan-terminal.ps1',
     'plan-esterium-windows-upgrade.ps1',
     'plan-esterium-local-setup.ps1',
@@ -88,7 +90,8 @@ try {
         'finish-esterium-local-first-install.ps1',
         'install-esterium-local-complete.ps1',
         'apply-esterium-initial-schema.ps1',
-        'bootstrap-esterium-first-admin.ps1'
+        'bootstrap-esterium-first-admin.ps1',
+        'provision-esterium-homologation-fixture.ps1'
     )) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $tools
     }

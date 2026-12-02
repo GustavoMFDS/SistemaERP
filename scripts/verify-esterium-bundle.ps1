@@ -81,7 +81,10 @@ $requiredTools = @(
 $optionalTools = @(
     'tools/restore-esterium-app-version.ps1',
     'tools/check-esterium-restore-archive.ps1',
-    'tools/provision-esterium-startup-event-source.ps1'
+    'tools/provision-esterium-startup-event-source.ps1',
+    'tools/check-esterium-installed-dependencies.ps1',
+    'tools/esterium-provision-homologation.exe',
+    'tools/provision-esterium-homologation-fixture.ps1'
 )
 $seen = @{}
 foreach ($record in @($document.files)) {

@@ -85,7 +85,8 @@ func TestGarnetNativeSecurityRecovery(t *testing.T) {
 	if phase == "write" {
 		if err := verifyRedisSecurityPrimitives(ctx, client); err != nil {
 			stage, reason := RedisSecurityDiagnostic(err)
-			t.Fatalf("production startup security probe failed: stage=%q reason=%q", stage, reason)
+			t.Fatalf("production startup security probe failed: stage=%q reason=%q pool_observation=%q",
+				stage, reason, RedisSecurityPoolDiagnostic(err))
 		}
 		// Keep the historical 16-worker integration contract separate from
 		// the bounded four-call production startup probe.

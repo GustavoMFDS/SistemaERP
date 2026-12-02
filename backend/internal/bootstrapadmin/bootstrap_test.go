@@ -47,7 +47,7 @@ func TestValidateRejectsUnsafeInputs(t *testing.T) {
 }
 
 func TestValidCNPJ(t *testing.T) {
-	for _, value := range []string{"00000000000191", "11222333000181"} {
+	for _, value := range []string{"00000000000191", "00000000000272", "11222333000181"} {
 		if !validCNPJ(value) {
 			t.Errorf("validCNPJ(%q) = false", value)
 		}
