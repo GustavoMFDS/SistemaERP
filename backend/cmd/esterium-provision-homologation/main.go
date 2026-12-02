@@ -17,8 +17,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var emitCIDiagnostic bool
+
 func main() {
 	if err := run(); err != nil {
+		if emitCIDiagnostic {
+			fmt.Fprintln(os.Stdout, "CI-DIAGNOSTIC: "+homologation.SanitizedDiagnosticCode(err))
+		}
 		fmt.Fprintln(os.Stderr, failureLabel(err))
 		os.Exit(1)
 	}
@@ -31,11 +36,21 @@ func run() error {
 	confirmation := flag.String("confirm", "", "required confirmation phrase for mutations")
 	passwordStdin := flag.Bool("password-stdin", false, "read two new synthetic account passwords from stdin")
 	allowInsecureCI := flag.Bool("allow-insecure-ci", false, "allow non-TLS only in this disposable GitHub-hosted CI job")
+	ciDiagnostics := flag.Bool("ci-diagnostics", false, "emit a fixed precondition category for a guarded CI PLAN")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		return homologation.ErrUnsafeState
 	}
 	action := homologation.Action(*actionValue)
+	if *ciDiagnostics {
+		if action != homologation.ActionPlan || *apply || *confirmation != "" ||
+			os.Getenv("APP_ENV") != "homologation" || os.Getenv("ESTERIUM_HOMOLOGATION_FIXTURES") != "1" ||
+			os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" ||
+			os.Getenv("ESTERIUM_HOMOLOGATION_DISPOSABLE_CI") != "1" {
+			return homologation.ErrUnsafeState
+		}
+		emitCIDiagnostic = true
+	}
 	if err := homologation.ValidateExecution(
 		os.Getenv("APP_ENV"), os.Getenv("ESTERIUM_HOMOLOGATION_FIXTURES"), action, *apply, *confirmation,
 		*allowInsecureCI, os.Getenv("GITHUB_ACTIONS"), os.Getenv("RUNNER_ENVIRONMENT"),

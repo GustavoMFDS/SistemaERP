@@ -58,6 +58,8 @@ function Start-FixtureProcess([string]$Action,[bool]$Apply,[string]$AppEnv,[byte
     $info.RedirectStandardError=$true
     $info.EnvironmentVariables['APP_ENV']=$AppEnv
     $info.EnvironmentVariables['ESTERIUM_HOMOLOGATION_FIXTURES']='1'
+    $info.EnvironmentVariables['ESTERIUM_HOMOLOGATION_DISPOSABLE_CI']='1'
+    if ($Action -eq 'plan') { $info.Arguments+=' --ci-diagnostics' }
     $process=[Diagnostics.Process]::Start($info)
     if ($null -eq $process) { throw 'Nao foi possivel iniciar o provisionador assinado.' }
     $outputTask=$process.StandardOutput.ReadToEndAsync()
@@ -95,6 +97,11 @@ function Invoke-Fixture([string]$Action,[bool]$Apply=$false,[string]$AppEnv='hom
 $plan=Invoke-Fixture -Action 'plan'
 if ($plan.ExitCode -ne 0 -or $plan.Error -or
     $plan.Output -cne 'PLAN: two-company synthetic fixture is ready for homologation; no records changed.') {
+	if ($plan.Output -match '^CI-DIAGNOSTIC: (database-role|schema-version|role-permissions|fixture-query|base-company|bootstrap-admin|bootstrap-memberships|operational-data|fixture-conflict|refused)$') {
+		Write-Output $plan.Output
+	} else {
+		Write-Output 'CI-DIAGNOSTIC: unexpected-output'
+	}
     throw 'PLAN nao confirmou o estado limpo e somente leitura da base de teste.'
 }
 Write-Output 'PASS: PLAN foi somente leitura e recusou estado fora da fixture.'

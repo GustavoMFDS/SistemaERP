@@ -104,6 +104,25 @@ func TestValidatePasswords(t *testing.T) {
 	}
 }
 
+func TestSanitizedDiagnosticCodeIsBounded(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "unsafe state remains generic", err: ErrUnsafeState, want: "refused"},
+		{name: "fixture conflict", err: ErrFixtureConflict, want: "fixture-conflict"},
+		{name: "base company", err: preconditionFailure("base-company"), want: "base-company"},
+		{name: "unknown internal value", err: preconditionFailure("sensitive-value"), want: "precondition"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := SanitizedDiagnosticCode(tt.err); got != tt.want {
+				t.Fatalf("SanitizedDiagnosticCode() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestHomologationBaseIdentityMustMatchExactAllowlist(t *testing.T) {
 	tests := []struct {
 		name      string

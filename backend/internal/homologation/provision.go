@@ -50,6 +50,37 @@ var (
 	ErrCommitUnconfirmed = errors.New("homologation fixture transaction outcome is unconfirmed")
 )
 
+type preconditionFailure string
+
+func (e preconditionFailure) Error() string { return ErrUnsafeState.Error() }
+
+// SanitizedDiagnosticCode reports only a fixed precondition category. The CLI
+// exposes it solely to the guarded disposable-CI PLAN diagnostic path.
+func SanitizedDiagnosticCode(err error) string {
+	var failure preconditionFailure
+	if errors.As(err, &failure) {
+		switch failure {
+		case "database-role", "schema-version", "role-permissions", "fixture-query",
+			"base-company", "bootstrap-admin", "bootstrap-memberships", "operational-data":
+			return string(failure)
+		default:
+			return "precondition"
+		}
+	}
+	switch {
+	case errors.Is(err, ErrFixtureConflict):
+		return "fixture-conflict"
+	case errors.Is(err, ErrInvalidCredential):
+		return "invalid-credential"
+	case errors.Is(err, ErrOpenCash):
+		return "open-cash"
+	case errors.Is(err, ErrCommitUnconfirmed):
+		return "commit-unconfirmed"
+	default:
+		return "refused"
+	}
+}
+
 type Action string
 
 const (
@@ -222,12 +253,12 @@ func inspectDB(ctx context.Context, db reader) (Snapshot, error) {
 	err := db.QueryRow(ctx, "SELECT count(*) FROM companies WHERE id=$1 OR legal_name=$2",
 		fixture.companyB, "Esterium Homologation Synthetic Company [SYNTHETIC-2CO-01]").Scan(&markerCount)
 	if err != nil {
-		return Snapshot{}, ErrUnsafeState
+		return Snapshot{}, preconditionFailure("fixture-query")
 	}
 	var auditCount int
 	if err := db.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE action='homologation.synthetic.provision' AND resource_type='homologation_fixture' AND resource_id=$1",
 		fixture.companyB).Scan(&auditCount); err != nil {
-		return Snapshot{}, ErrUnsafeState
+		return Snapshot{}, preconditionFailure("fixture-query")
 	}
 	if markerCount == 0 && auditCount == 0 {
 		if err := checkInitialDatabase(ctx, db, fixture); err != nil {
@@ -250,12 +281,12 @@ func checkDatabase(ctx context.Context, db reader) error {
 	var privileged bool
 	if err := db.QueryRow(ctx, "SELECT current_database(), rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname=current_user").Scan(&database, &privileged); err != nil ||
 		database == "" || database == "postgres" || strings.HasPrefix(database, "template") || privileged {
-		return ErrUnsafeState
+		return preconditionFailure("database-role")
 	}
 	var version int64
 	var dirty bool
 	if err := db.QueryRow(ctx, "SELECT version, dirty FROM schema_migrations ORDER BY version DESC LIMIT 1").Scan(&version, &dirty); err != nil || dirty || version < schemaVersion {
-		return ErrUnsafeState
+		return preconditionFailure("schema-version")
 	}
 	var managerCanWrite, cashierCanWrite, managerCanSell, cashierCanSell bool
 	err := db.QueryRow(ctx, "SELECT "+
@@ -265,7 +296,7 @@ func checkDatabase(ctx context.Context, db reader) error {
 		"EXISTS(SELECT 1 FROM roles r JOIN role_permissions rp ON rp.role_id=r.id JOIN permissions p ON p.id=rp.permission_id WHERE r.name='cashier' AND p.code='sale:write')").
 		Scan(&managerCanWrite, &cashierCanWrite, &managerCanSell, &cashierCanSell)
 	if err != nil || !managerCanWrite || cashierCanWrite || !managerCanSell || !cashierCanSell {
-		return ErrUnsafeState
+		return preconditionFailure("role-permissions")
 	}
 	return nil
 }
@@ -273,26 +304,26 @@ func checkDatabase(ctx context.Context, db reader) error {
 func checkInitialDatabase(ctx context.Context, db reader, fixture fixtureIDs) error {
 	var companyCount int
 	if err := db.QueryRow(ctx, "SELECT count(*) FROM companies").Scan(&companyCount); err != nil || companyCount != 1 {
-		return ErrUnsafeState
+		return preconditionFailure("base-company")
 	}
 	var companyID, legalName, tradeName, cnpj string
 	if err := db.QueryRow(ctx, "SELECT id::text, legal_name, COALESCE(trade_name,''), cnpj FROM companies ORDER BY created_at, id LIMIT 1").
 		Scan(&companyID, &legalName, &tradeName, &cnpj); err != nil ||
 		companyID == fixture.companyB || !isAllowedHomologationBaseCompany(legalName, tradeName, cnpj) {
-		return ErrUnsafeState
+		return preconditionFailure("base-company")
 	}
 	var activeAdmin bool
 	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id JOIN user_tenant_roles utr ON utr.user_id=ut.user_id AND utr.tenant_id=ut.tenant_id JOIN roles r ON r.id=utr.role_id WHERE ut.tenant_id=$1 AND ut.active AND u.active AND r.name='admin')", companyID).Scan(&activeAdmin); err != nil || !activeAdmin {
-		return ErrUnsafeState
+		return preconditionFailure("bootstrap-admin")
 	}
 	var users, memberships, scopedRoles, legacyRoles int
 	if err := db.QueryRow(ctx, "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM user_tenants), (SELECT count(*) FROM user_tenant_roles), (SELECT count(*) FROM user_roles)").
 		Scan(&users, &memberships, &scopedRoles, &legacyRoles); err != nil ||
 		users != 1 || memberships != 1 || scopedRoles != 1 || legacyRoles != 1 {
-		return ErrUnsafeState
+		return preconditionFailure("bootstrap-memberships")
 	}
 	if err := ensureTenantTablesEmpty(ctx, db, nil); err != nil {
-		return ErrUnsafeState
+		return preconditionFailure("operational-data")
 	}
 	var collisionCount int
 	err := db.QueryRow(ctx, "SELECT "+
