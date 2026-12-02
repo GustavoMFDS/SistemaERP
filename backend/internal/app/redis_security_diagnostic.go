@@ -73,7 +73,7 @@ func RedisSecurityDiagnostic(err error) (string, string) {
 		return "", ""
 	}
 	switch e.stage {
-	case "backend", "refresh-persistence", "refresh-user-isolation", "refresh-atomic-consume", "rate-limit-atomic":
+	case "backend", "refresh-persistence", "refresh-user-isolation", "refresh-atomic-consume", "rate-limit-atomic", "session-family-create", "session-family-scope", "session-family-transition", "session-family-revoke":
 	default:
 		return "", ""
 	}

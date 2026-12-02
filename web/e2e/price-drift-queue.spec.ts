@@ -20,12 +20,12 @@ test('price drift quarantines the exact queued payment and blocks retry and rebi
       items: [{ product_id: crypto.randomUUID(), qty: 1, discount_value: 0, expected_unit_price: 10 }],
       payments: [{ method: 'pix', amount: 10 }],
     }
-    const id = queue.enqueueRequest({ method: 'POST', path: '/api/v1/sales', body, headers: { 'Idempotency-Key': key } })
+    const id = await queue.enqueueRequest({ method: 'POST', path: '/api/v1/sales', body, headers: { 'Idempotency-Key': key } })
     try {
       await queue.flushQueue()
       const before = queue.getQueueItems().find(item => item.id === id)
-      const retry = queue.retryQueueItem(id)
-      const rebind = queue.rebindQueueItemToCashSession(id, crypto.randomUUID())
+      const retry = await queue.retryQueueItem(id)
+      const rebind = await queue.rebindQueueItemToCashSession(id, crypto.randomUUID())
       await queue.flushQueue()
       const after = queue.getQueueItems().find(item => item.id === id)
       return { retry, rebind, reason: after?.attentionReason, state: after?.state,
@@ -33,7 +33,7 @@ test('price drift quarantines the exact queued payment and blocks retry and rebi
         bodyUnchanged: JSON.stringify(after?.body) === JSON.stringify(body),
         keyUnchanged: after?.headers?.['Idempotency-Key'] === key }
     } finally {
-      queue.discardQueueItem(id)
+      await queue.discardQueueItem(id)
     }
   })
   expect(result).toEqual({ retry: false, rebind: false, reason: 'price_changed', state: 'attention',

@@ -666,7 +666,7 @@ export default function PDVPage() {
   }
 
   async function retryAttention(id: string) {
-    if (!retryQueueItem(id)) {
+    if (!await retryQueueItem(id)) {
       refreshPending()
       setError('Reenvio bloqueado. Confira a venda no servidor antes de qualquer ajuste.')
       return
@@ -674,11 +674,11 @@ export default function PDVPage() {
     await syncPending()
   }
 
-  function discardAttention(id: string) {
+  async function discardAttention(id: string) {
     if (!window.confirm('Descartar a cópia local desta venda? Antes, confira no servidor se ela já foi registrada. A perda do registro local não pode ser desfeita.')) {
       return
     }
-    discardQueueItem(id)
+    await discardQueueItem(id)
     refreshPending()
   }
 
@@ -691,7 +691,7 @@ export default function PDVPage() {
     ) {
       return
     }
-    if (!rebindQueueItemToCashSession(id, cashSessionId)) {
+    if (!await rebindQueueItemToCashSession(id, cashSessionId)) {
       refreshPending()
       setError('Vinculação bloqueada. Confira a venda no servidor antes de qualquer ajuste.')
       return
@@ -699,8 +699,8 @@ export default function PDVPage() {
     await syncPending()
   }
 
-  function importLegacyQueue() {
-    const imported = claimLegacyQueue()
+  async function importLegacyQueue() {
+    const imported = await claimLegacyQueue()
     refreshPending()
     if (imported > 0) {
       setError(
@@ -709,9 +709,9 @@ export default function PDVPage() {
     }
   }
 
-  function removeLegacyQueue() {
+  async function removeLegacyQueue() {
     if (!window.confirm('Descartar todas as vendas pendentes da versão anterior neste dispositivo? Antes, confira no servidor se já foram registradas. Essa perda local não pode ser desfeita.')) return
-    discardLegacyQueue()
+    await discardLegacyQueue()
     refreshPending()
   }
 
@@ -1125,7 +1125,7 @@ export default function PDVPage() {
     try {
       // Write-ahead: persist the exact intent before the first network send.
       // If storage is unavailable, abort without creating an ambiguous sale.
-      queuedId = enqueueRequest({
+      queuedId = await enqueueRequest({
         method: 'POST',
         path: '/api/v1/sales',
         body,
@@ -1158,7 +1158,7 @@ export default function PDVPage() {
         body,
       })
 
-      discardQueueItem(queuedId)
+      await discardQueueItem(queuedId)
       refreshPending()
       setSaleId(res.id)
       setSaleTotal(res.total)
@@ -1195,7 +1195,7 @@ export default function PDVPage() {
 
       if (permanent) {
         const drift = isPriceChanged(e)
-        markQueueItemAttention(queuedId, drift ? 'price_changed' : 'request_rejected', msg)
+        await markQueueItemAttention(queuedId, drift ? 'price_changed' : 'request_rejected', msg)
         if (drift) {
           // The exact payment intent is preserved in the queue for review.
           // Do not leave a ready-to-submit duplicate basket on screen.

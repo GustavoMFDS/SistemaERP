@@ -113,7 +113,7 @@ test.describe('offline sale cash cleanup', () => {
     await context.setOffline(true)
     const queue = await page.evaluate(async ({ productId, cashSessionId }) => {
       const { enqueueRequest, getQueueSummary } = await import('/src/lib/offlineQueue.ts')
-      enqueueRequest({
+      await enqueueRequest({
         method: 'POST',
         path: '/api/v1/sales',
         body: {

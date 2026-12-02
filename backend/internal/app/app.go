@@ -156,6 +156,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 				_ = telemetryShutdown(ctx)
 				return nil, startupFailure(StartupRedisSecurity, fmt.Errorf("redis security contract failed, refusing to start: %w", securityErr))
 			}
+			if securityErr := verifyRedisSessionFamilies(ctx, rdb); securityErr != nil {
+				pool.Close()
+				_ = rdb.Close()
+				_ = telemetryShutdown(ctx)
+				return nil, startupFailure(StartupRedisSecurity, fmt.Errorf("redis session family contract failed, refusing to start: %w", securityErr))
+			}
 		}
 	} else if cfg.IsProdLike() {
 		pool.Close()

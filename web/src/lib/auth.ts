@@ -19,6 +19,8 @@ type AccessClaims = {
   sub?: string
   tenant_id?: string
   exp?: number
+  sid?: string
+  session_gen?: number
 }
 
 export function getToken(): string {
@@ -59,7 +61,15 @@ export function hasUsableAccessToken(nowMs = Date.now(), token = accessToken): b
 export function tokenScope(token: string): string {
   const claims = decodeAccessClaims(token)
   if (!claims?.sub || !claims.tenant_id) return ''
-  return JSON.stringify([claims.tenant_id, claims.sub])
+  // Legacy claims can only compare with other legacy claims. The new backend
+  // rejects legacy credentials; never replay an old request after re-login.
+  if (claims.sid === undefined && claims.session_gen === undefined) {
+    return JSON.stringify([claims.tenant_id, claims.sub])
+  }
+  if (typeof claims.sid !== 'string' || !claims.sid ||
+      typeof claims.session_gen !== 'number' ||
+      !Number.isSafeInteger(claims.session_gen) || claims.session_gen < 1) return ''
+  return JSON.stringify([claims.tenant_id, claims.sub, claims.sid, claims.session_gen])
 }
 
 export function getSessionScope(): string {

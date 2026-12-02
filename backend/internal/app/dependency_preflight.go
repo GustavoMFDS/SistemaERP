@@ -97,5 +97,8 @@ func CheckLocalDependencies(parent context.Context, cfg config.Config) error {
 	if err := verifyRedisSecurityPrimitives(ctx, client); err != nil {
 		return fmt.Errorf("Redis atomic session and rate-limit contract rejected: %w", err)
 	}
+	if err := verifyRedisSessionFamilies(ctx, client); err != nil {
+		return fmt.Errorf("Redis session family contract rejected: %w", err)
+	}
 	return nil
 }

@@ -53,7 +53,7 @@ test('recuperação presencial consome link único e revoga sessões anteriores'
     // acceptance scenario; this only verifies reset never erases the local queue.
     const pendingOffline = await employee.evaluate(async () => {
       const { enqueueRequest, getQueueItems } = await import('/src/lib/offlineQueue.ts')
-      const id = enqueueRequest({
+      const id = await enqueueRequest({
         method: 'POST', path: '/api/v1/sales',
         body: {
           cash_session_id: crypto.randomUUID(),

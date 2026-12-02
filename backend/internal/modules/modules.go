@@ -94,17 +94,17 @@ func New(cfg config.Config, pool *pgxpool.Pool, rdb *redis.Client, logger *slog.
 	auditSvc := audit.New(pool, logger)
 
 	// application services
-	var refreshStore authapp.RefreshTokenStore
+	var sessionStore authapp.SessionStore
 	if rdb != nil {
-		refreshStore = authinfra.NewRefreshTokenStore(rdb)
+		sessionStore = authinfra.NewRedisSessionStore(rdb)
 	} else if !cfg.IsProdLike() {
 		// Developer-only session rotation when a local Redis instance is not
 		// available. Never permit ephemeral, non-distributed auth in prod.
-		refreshStore = authinfra.NewMemoryRefreshTokenStore()
-		logger.Warn("dev_refresh_tokens_in_memory",
+		sessionStore = authinfra.NewMemorySessionStore()
+		logger.Warn("dev_sessions_in_memory",
 			slog.String("impact", "sessions expire on restart; not for multiple backend replicas"))
 	}
-	authSvc := authapp.NewAuthService(cfg, usersRepo, refreshStore, logger)
+	authSvc := authapp.NewAuthService(cfg, usersRepo, sessionStore, logger)
 	productsSvc := invapp.NewProductsService(uow, productsRepo, auditSvc, v, logger)
 	inventorySvc := invapp.NewInventoryService(cfg, uow, inventoryRepo, productsRepo, auditSvc, v, logger)
 	cashSvc := salesapp.NewCashService(uow, cashRepo, financeRepo, auditSvc, v, logger)

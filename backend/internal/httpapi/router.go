@@ -38,6 +38,7 @@ func NewRouter(cfg config.Config, mods *modules.Modules, logger *slog.Logger) ht
 	authLoginLimit := middleware.RateLimit(mods.Redis, "auth_login", cfg.RateLimitLogin, time.Minute, failClosedRateLimit, middleware.RateLimitByIP)
 	authRefreshLimit := middleware.RateLimit(mods.Redis, "auth_refresh", cfg.RateLimitRefresh, time.Minute, failClosedRateLimit, middleware.RateLimitByIP)
 	authLogoutLimit := middleware.RateLimit(mods.Redis, "auth_logout", cfg.RateLimitLogout, time.Minute, failClosedRateLimit, middleware.RateLimitByIP)
+	authTenantSwitchLimit := middleware.RateLimit(mods.Redis, "auth_tenant_switch", cfg.RateLimitTenantSwitch, time.Minute, failClosedRateLimit, middleware.RateLimitByIP)
 	salesLimit := middleware.RateLimit(mods.Redis, "sales_create", cfg.RateLimitSales, time.Minute, failClosedRateLimit, middleware.RateLimitByTenantUserOrIP)
 	productImportLimit := middleware.RateLimit(mods.Redis, "product_import", cfg.RateLimitSales, time.Minute, failClosedRateLimit, middleware.RateLimitByTenantUserOrIP)
 	fiscalLimit := middleware.RateLimit(mods.Redis, "fiscal", cfg.RateLimitFiscal, time.Minute, failClosedRateLimit, middleware.RateLimitByTenantUserOrIP)
@@ -51,6 +52,7 @@ func NewRouter(cfg config.Config, mods *modules.Modules, logger *slog.Logger) ht
 		api.With(authLoginLimit, trustedOrigin).Post("/staff/complete-password-reset", h.Team.CompletePasswordReset)
 		api.With(middleware.AuthJWT(cfg, mods.Auth, logger)).Get("/auth/me", h.Auth.Me)
 		api.With(middleware.AuthJWT(cfg, mods.Auth, logger)).Get("/auth/tenants", h.Auth.Tenants)
+		api.With(authTenantSwitchLimit, middleware.RequireTrustedOriginStrict(cfg), middleware.AuthJWT(cfg, mods.Auth, logger)).Post("/auth/switch-tenant", h.Auth.SwitchTenant)
 
 		api.Group(func(pr chi.Router) {
 			pr.Use(middleware.AuthJWT(cfg, mods.Auth, logger))

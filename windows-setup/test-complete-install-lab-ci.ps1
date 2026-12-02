@@ -84,7 +84,7 @@ function ConvertTo-Pem([string]$Label, [byte[]]$Bytes) {
 }
 function Get-SafeStartupEvent([string[]]$Values) {
     # Only the exact vocabulary emitted by startup_diagnostic_sink.go.
-    $pattern='^Esterium startup failure: code=31 stage=redis-security substage=(backend|refresh-persistence|refresh-user-isolation|refresh-atomic-consume|rate-limit-atomic|unclassified) reason=(missing|invariant|backend-error|deadline|canceled|certificate-validation|redis-response|tls-protocol|transport-transient|unclassified)$'
+    $pattern='^Esterium startup failure: code=31 stage=redis-security substage=(backend|refresh-persistence|refresh-user-isolation|refresh-atomic-consume|rate-limit-atomic|session-family-create|session-family-scope|session-family-transition|session-family-revoke|unclassified) reason=(missing|invariant|backend-error|deadline|canceled|certificate-validation|redis-response|tls-protocol|transport-transient|unclassified)$'
     foreach ($value in $Values) {
         if ($value -cmatch $pattern -or $value -cmatch '^Esterium Redis startup pool observation: elapsed_ms=[0-9]{1,13} allowed=[0-4] failures=[0-4] completed_waits=[0-9]{1,10} wait_ms=[0-9]{1,13} pool_timeouts=[0-9]{1,10} misses=[0-9]{1,10} unusable=[0-9]{1,10} stale=[0-9]{1,10}$') { $value }
     }

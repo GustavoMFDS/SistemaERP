@@ -15,6 +15,10 @@ func TestRedisStartupDiagnosticMessage(t *testing.T) {
 	}{
 		{app.StartupRedisSecurity, "rate-limit-atomic", "deadline", "substage=rate-limit-atomic reason=deadline"},
 		{app.StartupRedisSecurity, "refresh-persistence", "backend-error", "substage=refresh-persistence reason=backend-error"},
+		{app.StartupRedisSecurity, "session-family-create", "backend-error", "substage=session-family-create reason=backend-error"},
+		{app.StartupRedisSecurity, "session-family-scope", "invariant", "substage=session-family-scope reason=invariant"},
+		{app.StartupRedisSecurity, "session-family-transition", "deadline", "substage=session-family-transition reason=deadline"},
+		{app.StartupRedisSecurity, "session-family-revoke", "canceled", "substage=session-family-revoke reason=canceled"},
 		{app.StartupRedisSecurity, "synthetic-secret", "deadline", "substage=unclassified reason=unclassified"},
 		{app.StartupRedisSecurity, "rate-limit-atomic", "synthetic-secret", "substage=unclassified reason=unclassified"},
 		{app.StartupRedisSecurity, "", "", "substage=unclassified reason=unclassified"},

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { apiJson, runAuthTransition } from '../lib/api'
-import { clearCashSessionId, clearScopedStorage, clearToken } from '../lib/auth'
-import { getLegacyQueueCount, getQueueCount } from '../lib/offlineQueue'
+import { APIError, apiJson, errorMessage, runAuthTransition } from '../lib/api'
+import { clearCashSessionId, clearScopedStorage, clearToken, getToken, hasUsableAccessToken, setToken, tokenScope } from '../lib/auth'
+import { getLegacyQueueCount, getQueueSummary, withIdleOfflineQueueLock, withOfflineQueueLock } from '../lib/offlineQueue'
 import { useInstallApp } from '../lib/installApp'
 import { APP_BRAND_NAME } from '../lib/brand'
 
@@ -12,9 +12,14 @@ type MeResponse = {
   id: string
   email: string
   name: string
+  tenant_id: string
   roles: string[]
   permissions: string[]
 }
+
+type Tenant = { id: string; legal_name: string; cnpj?: string }
+type TenantListResponse = { items: Tenant[]; current_tenant_id: string }
+type SwitchTenantResponse = { access_token: string; tenant_id: string }
 
 function classNames(...xs: Array<string | false | undefined>): string {
   return xs.filter(Boolean).join(' ')
@@ -29,12 +34,23 @@ export default function Layout() {
   const [meError, setMeError] = useState<string>('')
   const [logoutError, setLogoutError] = useState('')
   const [loggingOut, setLoggingOut] = useState(false)
+  const [tenants, setTenants] = useState<Tenant[]>([])
+  const [selectedTenantID, setSelectedTenantID] = useState('')
+  const [tenantSwitchError, setTenantSwitchError] = useState('')
+  const [switchingTenant, setSwitchingTenant] = useState(false)
 
   useEffect(() => {
     let cancelled = false
-    apiJson<MeResponse>('/api/v1/auth/me')
-      .then((data) => {
-        if (!cancelled) setMe(data)
+    Promise.all([
+      apiJson<MeResponse>('/api/v1/auth/me'),
+      apiJson<TenantListResponse>('/api/v1/auth/tenants'),
+    ])
+      .then(([data, tenantList]) => {
+        if (!cancelled) {
+          setMe(data)
+          setTenants(tenantList.items)
+          setSelectedTenantID(data.tenant_id || tenantList.current_tenant_id)
+        }
       })
       .catch(() => {
         if (!cancelled) setMeError('Não foi possível carregar seus acessos. Atualize a página para tentar novamente.')
@@ -70,43 +86,100 @@ export default function Layout() {
 
   async function logout() {
     if (loggingOut) return
-
-    const legacyPending = getLegacyQueueCount()
-    if (legacyPending > 0) {
-      setLogoutError(
-        `Há ${legacyPending} registro(s) antigo(s) neste dispositivo que precisam de atenção. Abra o PDV e escolha “Importar para revisão” ou descarte esses registros antes de sair.`,
-      )
-      return
-    }
-
-    const pending = getQueueCount()
-    if (pending > 0) {
-      setLogoutError(
-        `Há ${pending} venda(s) guardada(s) neste dispositivo. Abra o PDV para enviar, conferir ou descartar cada venda antes de sair.`,
-      )
-      return
-    }
-
     setLogoutError('')
     setLoggingOut(true)
     try {
-      // The refresh token is HttpOnly, so the browser cannot safely complete
-      // logout locally. Only clear local state after the server confirms the
-      // revocation and sends the cookie expiration response.
-      await runAuthTransition(async () => {
-        await apiJson('/api/v1/auth/logout', { method: 'POST' })
-        // Clear scoped state while the current token still identifies its owner.
-        clearCashSessionId()
-        clearScopedStorage(PRODUCTS_CACHE_NAMESPACE)
-        clearToken()
-      }, 'logout')
-      navigate('/login', { replace: true })
+      const loggedOut = await withOfflineQueueLock(async () => {
+        const legacyPending = getLegacyQueueCount()
+        if (legacyPending > 0) {
+          setLogoutError(`Há ${legacyPending} registro(s) antigo(s) neste dispositivo que precisam de atenção. Abra o PDV e escolha “Importar para revisão” ou descarte esses registros antes de sair.`)
+          return false
+        }
+        const pending = getQueueSummary().total
+        if (pending > 0) {
+          setLogoutError(`Há ${pending} venda(s) guardada(s) neste dispositivo. Abra o PDV para enviar, conferir ou descartar cada venda antes de sair.`)
+          return false
+        }
+
+        // The refresh token is HttpOnly, so only a confirmed server revocation
+        // lets this tab clear its active tenant's local session state.
+        await runAuthTransition(async () => {
+          await apiJson('/api/v1/auth/logout', { method: 'POST' })
+          clearCashSessionId()
+          clearScopedStorage(PRODUCTS_CACHE_NAMESPACE)
+          clearToken()
+        }, 'logout')
+        return true
+      }, true)
+      if (loggedOut) navigate('/login', { replace: true })
     } catch {
       setLogoutError('Não foi possível confirmar a saída com segurança. Confira sua conexão e tente novamente.')
     } finally {
       setLoggingOut(false)
     }
   }
+
+  async function switchTenant() {
+    if (switchingTenant || !me) return
+    const destination = tenants.find((tenant) => tenant.id === selectedTenantID)
+    if (!destination || destination.id === me.tenant_id) return
+    const source = tenants.find((tenant) => tenant.id === me.tenant_id)
+    if (!window.confirm(`Trocar de ${source?.legal_name ?? 'empresa atual'} para ${destination.legal_name}? Caixas e dados locais permanecem separados por empresa.`)) return
+
+    setTenantSwitchError('')
+    setSwitchingTenant(true)
+    try {
+      const switched = await withIdleOfflineQueueLock(async () => {
+        const legacy = getLegacyQueueCount()
+        const queued = getQueueSummary().total
+        if (legacy > 0 || queued > 0) {
+          throw new Error(`A troca está bloqueada: há ${queued} registro(s) na fila atual e ${legacy} registro(s) legado(s). Envie, revise ou descarte cada registro no PDV antes de trocar de empresa.`)
+        }
+
+        return runAuthTransition(async () => {
+          const previous = JSON.parse(tokenScope(getToken())) as [string, string, string, number]
+          const result = await apiJson<SwitchTenantResponse>('/api/v1/auth/switch-tenant', {
+            method: 'POST',
+            body: { target_tenant_id: destination.id },
+          })
+          if (!hasUsableAccessToken(Date.now(), result.access_token)) {
+            throw new Error('O servidor retornou uma sessão inválida para a empresa selecionada.')
+          }
+          const next = JSON.parse(tokenScope(result.access_token)) as [string, string, string, number]
+          if (result.tenant_id !== destination.id || next[0] !== destination.id ||
+              next[1] !== previous[1] || next[2] !== previous[2] || next[3] !== previous[3] + 1) {
+            throw new Error('A sessão retornada não corresponde à troca solicitada.')
+          }
+          setToken(result.access_token)
+          clearScopedStorage(PRODUCTS_CACHE_NAMESPACE)
+          return result
+        }, 'switch')
+      })
+
+      setMe(null)
+      navigate('/home', { replace: true })
+      const [nextMe, nextTenants] = await Promise.all([
+        apiJson<MeResponse>('/api/v1/auth/me'),
+        apiJson<TenantListResponse>('/api/v1/auth/tenants'),
+      ])
+      if (nextMe.tenant_id !== switched.tenant_id || nextTenants.current_tenant_id !== switched.tenant_id) {
+        throw new Error('A empresa ativa não corresponde à sessão atual. Atualize a página para sincronizar.')
+      }
+      setMe(nextMe)
+      setTenants(nextTenants.items)
+      setSelectedTenantID(switched.tenant_id)
+      setMeError('')
+    } catch (error: unknown) {
+      const message = error instanceof APIError && error.status === 409
+        ? 'A sessão mudou em outra aba. Atualize a página antes de trocar de empresa.'
+        : errorMessage(error)
+      setTenantSwitchError(message)
+    } finally {
+      setSwitchingTenant(false)
+    }
+  }
+
+  const activeTenant = tenants.find((tenant) => tenant.id === me?.tenant_id)
 
   return (
     <div className="min-h-full">
@@ -150,6 +223,26 @@ export default function Layout() {
                 <span>Carregando...</span>
               )}
             </div>
+            <div className="text-xs text-gray-700" aria-label="Empresa ativa">
+              <span className="text-gray-500">Empresa: </span>
+              <span className="font-semibold">{activeTenant?.legal_name ?? (me ? me.tenant_id : 'Carregando…')}</span>
+            </div>
+            {tenants.length > 1 ? (
+              <div className="flex items-center gap-1">
+                <label htmlFor="tenant-switch" className="sr-only">Selecionar empresa</label>
+                <select id="tenant-switch" value={selectedTenantID}
+                  onChange={(event) => setSelectedTenantID(event.target.value)}
+                  disabled={switchingTenant || !me}
+                  className="max-w-44 rounded-md border px-2 py-1 text-xs disabled:opacity-60">
+                  {tenants.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.legal_name}</option>)}
+                </select>
+                <button type="button" onClick={() => void switchTenant()}
+                  disabled={switchingTenant || !me || selectedTenantID === me.tenant_id}
+                  className="rounded-md border px-2 py-1 text-xs hover:bg-gray-50 disabled:opacity-60">
+                  {switchingTenant ? 'Trocando…' : 'Trocar'}
+                </button>
+              </div>
+            ) : null}
             <button
               type="button"
               onClick={() => void logout()}
@@ -170,6 +263,11 @@ export default function Layout() {
       {logoutError ? (
         <div role="alert" className="mx-auto mt-3 max-w-6xl rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {logoutError}
+        </div>
+      ) : null}
+      {tenantSwitchError ? (
+        <div role="alert" className="mx-auto mt-3 max-w-6xl rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {tenantSwitchError}
         </div>
       ) : null}
 
@@ -212,7 +310,7 @@ export default function Layout() {
             ) : null}
           </nav>
         </aside>
-        <main id="conteudo-principal" tabIndex={-1} className="min-w-0">
+        <main id="conteudo-principal" tabIndex={-1} className="min-w-0" inert={switchingTenant}>
           <div className={isPDV
             ? 'min-w-0'
             : 'min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6'}>

@@ -343,16 +343,24 @@ test('installed mobile and desktop navigation, staff activation, cash, safe erro
     mask: [activationLinkField],
   })
 
-  await page.goto(activationLink)
-  await expect(page.getByRole('heading', { name: 'Ativar acesso à loja' })).toBeVisible()
-  await page.getByLabel('Criar senha', { exact: true }).fill(cashierPassword)
-  await page.getByLabel('Confirmar nova senha', { exact: true }).fill(cashierPassword)
-  await page.getByRole('button', { name: 'Ativar minha conta', exact: true }).click()
-  await expect(page.getByRole('status')).toContainText('Conta ativada.')
-  await page.screenshot({
-    path: areaEvidencePath('17-ativacao', projectName, 'activated-access', evidenceDir),
-    fullPage: true,
-  })
+  // Staff accepts the invite in its own browser context. Keep the admin tab's
+  // in-memory session intact for the remaining installed-service checks.
+  const activationContext = await browser.newContext({ ignoreHTTPSErrors: false })
+  try {
+    const activationPage = await activationContext.newPage()
+    await activationPage.goto(activationLink)
+    await expect(activationPage.getByRole('heading', { name: 'Ativar acesso à loja' })).toBeVisible()
+    await activationPage.getByLabel('Criar senha', { exact: true }).fill(cashierPassword)
+    await activationPage.getByLabel('Confirmar nova senha', { exact: true }).fill(cashierPassword)
+    await activationPage.getByRole('button', { name: 'Ativar minha conta', exact: true }).click()
+    await expect(activationPage.getByRole('status')).toContainText('Conta ativada.')
+    await activationPage.screenshot({
+      path: areaEvidencePath('17-ativacao', projectName, 'activated-access', evidenceDir),
+      fullPage: true,
+    })
+  } finally {
+    await activationContext.close()
+  }
 
   const staffAfterActivation = expectBody<{ members: Array<{ email: string; role: string }> }>(
     await browserApi(page, '/api/v1/staff', adminToken), 'staff list after GUI activation',

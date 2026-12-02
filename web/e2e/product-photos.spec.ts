@@ -28,8 +28,11 @@ test('catálogo: foto opcional, miniatura e exclusão sem afetar estoque', async
     if (path === '/api/v1/auth/login' && method === 'POST') {
       return reply({ token: { access_token: token }, user: { id: userID, email: 'teste@loja.local', name: 'Loja Teste', roles: ['admin'] } })
     }
+    if (path === '/api/v1/auth/tenants') return reply({
+      items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID,
+    })
     if (path === '/api/v1/auth/me') {
-      return reply({ id: userID, email: 'teste@loja.local', name: 'Loja Teste',
+      return reply({ id: userID, tenant_id: tenantID, email: 'teste@loja.local', name: 'Loja Teste',
         roles: ['admin'], permissions: ['product:read', 'product:write', 'inventory:read'] })
     }
     if (path === '/api/v1/products' && method === 'GET') {
