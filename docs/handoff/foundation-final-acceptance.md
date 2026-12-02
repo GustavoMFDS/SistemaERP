@@ -12,50 +12,84 @@
 | Branch candidata | `codex/foundation-closeout-20261202` |
 | PR | [#276 — fixture multiempresa sintética e gates da Foundation](https://github.com/GustavoMFDS/SistemaERP/pull/276), draft |
 | Base Foundation | `codex/integration-212-215-20261101` em `baeb6cbb741afd7d109b780f7e31b0fbb46fc523` |
-| Commit funcional | `dee3983e660f51b93f85bf76b1386bc678c10bac` |
+| Head-base revisado | `d46f602f679891b00c9257643cc4181f1f98a2e2` |
+| Commit funcional desta revisão | `5737cec07a64b1c5c3ff5deb50ce20e9911dfe69` |
 | Migrações SQL | Sem alterações; fixture exige schema 56 ou superior e mantém as migrations idênticas |
-| Gate hospedado do head atual | Acompanhar os checks e artefatos vinculados ao head vivo do [PR #276](https://github.com/GustavoMFDS/SistemaERP/pull/276) |
-| VM/VirtualBox nesta tarefa | Não acessada |
+| Head final publicado | PR #276 aponta para a branch candidata e contém este handoff; SHA exato fica nos metadados do PR |
+| Gate Windows hospedado | A executar na atualização do PR, em runner GitHub descartável; o opt-in experimental de instalação EDB real não será acionado |
+| VM/VirtualBox e ERP existente | Não acessados nem modificados; nenhuma instalação local foi executada |
 | `main` | Intocada |
 
 O commit funcional parte da árvore do recurso já integrado ao Foundation. O PR #275
 está fechado/mergeado; seus hashes e artefatos são evidência histórica, não mídia
-para esta homologação. O candidato novo ainda exige CI do próprio PR e aprovação
-independente do artefato antes de qualquer uso físico.
+para esta homologação. CI 21/21 e Windows Setup 6 success/4 opt-in skipped são
+evidência histórica do head `d46f602`; não comprovam o candidato desta revisão.
+O push deste candidato executará os workflows aplicáveis ao PR em runners
+descartáveis. O laboratório de instalação hospedado não acessa nem reinstala a
+instalação do usuário; o experimento EDB real é opt-in manual e fica desligado.
+A aprovação independente da mídia segue necessária antes de uso físico. A
+tentativa ZIP anterior continua registrada como falha sem causa estabelecida.
 
-## Resultado local
+## Gates locais deste candidato
 
 | Gate | Resultado | Limite |
 |---|---|---|
-| `go test ./...` | PASS | Pacotes Go; sem instalação Windows real |
-| `go vet ./...` | PASS | Análise estática Go |
-| `npm run build` | PASS | Build de produção web |
-| ESLint + TypeScript da spec instalada | PASS | Não executou E2E contra serviço instalado |
-| Playwright `--list` | PASS, 12 casos | Descoberta apenas; execução depende do runner Windows efêmero |
-| Parser PowerShell + `git diff --check` | PASS | Sintaxe/whitespace; não equivale a assinatura ou Apply |
-| Fixture de cópia externa sintética | PASS | Bytes temporários; não autenticou SMB nem restaurou banco |
-| Gate de validade TLS sintética | PASS | Não alterou serviço, trust store ou relógio |
+| Testes focais Go | PASS — `go test -count=1 ./internal/homologation ./cmd/esterium-provision-homologation` | Inclui perfis legados, base populada, URL/pgx, lock inventory, caixa aberto e revogação terminal |
+| `go test ./...` | PASS — repetido com loopback local permitido pelo gate; primeira execução sandbox bloqueou sockets de testes existentes | Não comprova PostgreSQL/Garnet instalados |
+| `go vet ./...` | PASS | Análise estática; não substitui integração |
+| Integração DML PostgreSQL | SKIPPED localmente pelo guard de runner Windows/GitHub descartável; teste verbose confirmou o motivo | Executada pelo script assinado dentro do laboratório Windows de instalação limpa hospedado |
+| Web build | PASS — `npm run build` | Build sem E2E de serviço instalado localmente |
+| ESLint | PASS — zero erros; um warning pré-existente em `web/src/pages/PDVPage.tsx:434` | Warning fora do diff deste PR |
+| Playwright discovery | PASS — 238 casos em 94 arquivos; suíte local não executada | Laboratório Windows hospedado executa o fluxo instalado e navegadores previstos |
+| `test:assets` + `test:brand` | PASS | Ícones/manifesto e metadados compilados conferidos |
+| Parser PowerShell + `git diff --check` + gofmt | PASS | Sintaxe/whitespace; não equivale a assinatura ou Apply |
+| CI hospedado final | Acompanhar os checks do PR #276 para o SHA corrente | PR roda em runners descartáveis; checks e SHA testado ficam registrados no GitHub |
+
+## Resolução da revisão de aceite (#276)
+
+| Apontamento | Resolução | Evidência e limite |
+|---|---|---|
+| REV-01 — adoção do laboratório anterior | Aceita apenas a tripla exata `Esterium Final Laboratorio Ltda` / `Esterium Final` / `00000000000191`, com admin ativo `final-admin@esterium.invalid`; exige recibo protegido, hash de manifesto e publisher aprovados independentemente, serviço ativo, dependências verificadas e base limpa. Adoção gera evento auditável na transação do fixture. | Testes cobrem variantes de identidade, admin incorreto e base com venda; nenhum dado é apagado nem identidade comercial alterada. |
+| REV-02 — lifecycle após operações | Provisionamento inicial permanece estrito. Suspensão/revogação com caixa-alvo aberto retorna `ErrOpenCash`; dados operacionais alheios continuam causando recusa. Plano manual separa cópias limpas `cash`, `sale`, `unrelated-data` e `lifecycle`, sem limpeza ou reescrita. | Teste de caixa aberto e fixture hospedada com DML normal aguardando `SHARE` locks. Cenários físicos dessas cópias seguem preparados e não executados nesta tarefa, conforme limite sem VM. |
+| REV-03 — revogação terminal | `Activate` após `Revoke` retorna erro sanitizado antes de qualquer DML; cashier não é reinserido. `Suspend` continua reversível. | Teste da máquina de estados, teste da mensagem CLI e roteiro lifecycle separado; sem mutação confirmada no caso recusado. |
+| PostgreSQL e concorrência | URL pgx é limitada a loopback, user/password/database/port explícitos, CA local e `verify-full`; duplicatas, aliases, fallbacks, query keys extras e qualquer `PG*` ambiente não vazio são recusados. Config efetiva pgx é comparada antes do pool. `SHARE` locks ordenados mais timeout cobrem validação e Apply. | Testes unitários cobrem parsing/config efetiva e ambiente; DML concorrente real depende do gate PostgreSQL no runner descartável. |
+| Atualização assinada | Handoff preserva pins independentes antigo/novo de manifesto e publisher, backup local/externo, PLAN, Apply explícito e rollback. | Procedimento preparado; não aplicado a instalação física nesta tarefa. |
 
 ## Mudanças e salvaguardas
 
 - Provisionador local assinado cria duas empresas e dois usuários estritamente
   sintéticos, com funções diferentes por tenant, dados mínimos de catálogo e
   estoque, sem vendas, XML ou chamada SEFAZ.
-- Provisionamento aceita somente uma das duas identidades-base exatas:
+- Provisionamento aceita as identidades-base abaixo, sempre com correspondência
+  exata de razão social, nome de exibição e CNPJ:
   `Empresa Padrão` com CNPJ `00000000000000`, ou a identidade marcada
   `Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]` com CNPJ
-  válido `00000000000272` para o bootstrap normal. Em ambos os casos exige banco
-  local com TLS `verify-full`, schema atual, único administrador inicial e suas
-  memberships padrão, papel PostgreSQL sem privilégios elevados e todas as
-  tabelas comerciais/fiscais vazias. A única exceção global é a identidade
+  `00000000000272` para o bootstrap normal, ou o laboratório anterior `Esterium
+  Final Laboratorio Ltda` / `Esterium Final` / `00000000000191`, exclusivamente
+  com o administrador ativo `final-admin@esterium.invalid`. A adoção legada
+  grava um evento auditável `homologation.synthetic.base.adopt` na mesma
+  transação do fixture. Para qualquer perfil exige recibo de instalação
+  protegido, manifest SHA-256 e publisher aprovados independentemente, serviço
+  ERP já ativo e verificação assinada das dependências, TLS `verify-full`,
+  schema atual, administrador inicial e memberships padrão, papel PostgreSQL
+  sem privilégios elevados e todas as tabelas comerciais/fiscais vazias. A única exceção global é a identidade
   técnica local `local-preflight-<24 hex>` que o serviço ativo cria para
   diagnóstico não fiscal: no máximo uma lease ativa, sem revogação e limitada
-  a cinco minutos. Outras identidades técnicas ou linhas operacionais recusam
-  a fixture. Cada transição revalida a identidade e o estado.
-  Senhas seguem por stdin; Apply exige opt-in e confirmação literal.
-- Fixture hospedada verifica idempotência concorrente, recusa fora de
-  `APP_ENV=homologation`, suspensão/reativação/revogação e isolamento/RBAC por
-  Playwright. Ela roda apenas no Windows hospedado descartável.
+  a cinco minutos. Variações de identidade, administrador errado, qualquer
+  linha operacional e base populada recusam a fixture sem apagar nem reescrever
+  dados. Senhas seguem por stdin; Apply exige opt-in e confirmação literal.
+- Cada transação de validação/Apply adquire `SHARE` locks ordenados nas tabelas
+  consultadas e alteradas. Escritas normais da aplicação aguardam; timeout,
+  deadlock ou falha de lock encerram a transação sem alterações.
+- A URL pgx aceita somente autoridade loopback, user/password/database/port
+  explícitos, `sslmode=verify-full` com CA local e sem parâmetros duplicados ou
+  aliases. Qualquer variável ambiente não vazia `PG*` é recusada e a config
+  efetiva do pgx é comparada com a URL antes de abrir o pool.
+- `Revoke` é terminal. `Activate` após `Revoke` falha sem DML; `Suspend` segue
+  reversível por `Activate`.
+- O fixture hospedado verifica idempotência concorrente, recusa fora de
+  `APP_ENV=homologation`, suspensão/reativação e locks contra DML do usuário
+  PostgreSQL da aplicação. Playwright roda depois com o vínculo B ativo.
 - Diagnóstico assinado verifica manifesto/editor, serviço já ativo e
   PostgreSQL TLS/schema junto às primitivas de TLS/autenticação/sessão Garnet.
   Não inicia nem para serviço; escreve somente chaves Garnet sintéticas e
@@ -66,11 +100,17 @@ independente do artefato antes de qualquer uso físico.
 
 ## Comandos preparados para a homologação
 
-Na VM isolada, use PowerShell 5.1 elevado e valores de hash/thumbprint aprovados
-fora da própria instalação. Não calcule a aprovação lendo apenas o arquivo
-instalado. A primeira empresa do laboratório deve usar exatamente a identidade
-sintética `Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]`,
-CNPJ `00000000000272`; não informe dados de uma empresa real.
+Em uma instalação isolada, use PowerShell 5.1 elevado e valores de
+hash/thumbprint aprovados fora da própria instalação. Não calcule a aprovação
+lendo apenas o arquivo instalado. A base pode ser o placeholder exato, a
+identidade `Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]`
+com CNPJ `00000000000272`, ou a identidade legada exata `Esterium Final
+Laboratorio Ltda` / `Esterium Final` / `00000000000191` com o administrador
+`final-admin@esterium.invalid`. A terceira opção só passa com recibo de
+instalação protegido, manifest/publisher aprovados independentemente, serviço
+ERP ativo verificado e base inicial limpa. Se a instalação legada tiver dados
+comerciais, preserve-a e use uma cópia isolada de baseline limpa; não renomeie
+empresa, apague dados ou execute SQL manual.
 
 ```powershell
 $approvedManifestSHA256 = '<SHA-256 aprovado do manifesto do candidato>'
@@ -85,7 +125,7 @@ $provisioner = Join-Path $tools 'esterium-provision-homologation.exe'
 & $fixtureTool -DatabaseURLFile $databaseURLFile -ProvisionerExe $provisioner -TrustedPublisherThumbprint $trustedPublisherThumbprint -ApprovedManifestSHA256 $approvedManifestSHA256 -Mode Plan
 ```
 
-O diagnóstico deve imprimir `PASS: signed live dependency diagnostic verified PostgreSQL TLS/schema and Garnet TLS/auth/session primitives; service state unchanged.` O probe grava somente chaves Garnet sintéticas com TTL curto. O `Plan` inicial deve imprimir `PLAN: two-company synthetic fixture is ready for homologation; no records changed.`; qualquer outra resposta encerra o procedimento sem Apply.
+O diagnóstico deve imprimir `PASS: signed live dependency diagnostic verified PostgreSQL TLS/schema and Garnet TLS/auth/session primitives; service state unchanged.` O probe grava somente chaves Garnet sintéticas com TTL curto. O `Plan` inicial deve imprimir `PLAN: two-company synthetic fixture is ready for homologation; no records changed.`; qualquer outra resposta encerra o procedimento sem Apply. O provisionador também recusa variáveis de ambiente `PG*`, overrides/duplicações na URL, host não loopback e TLS diferente de `verify-full` com CA local.
 
 Depois de revisar o PLAN, crie a fixture. O script pede confirmação literal e
 duas senhas distintas em prompts seguros; não as coloque em argumentos ou
@@ -96,7 +136,76 @@ arquivos:
 & $fixtureTool -DatabaseURLFile $databaseURLFile -ProvisionerExe $provisioner -TrustedPublisherThumbprint $trustedPublisherThumbprint -ApprovedManifestSHA256 $approvedManifestSHA256 -Mode Plan
 ```
 
-O segundo `Plan` deve imprimir `PLAN: synthetic fixture membership B is active; no records changed.` Para exercitar transições após concluir os casos de UI, use `-Mode Suspend -Apply`, depois `-Mode Activate -Apply` e, por último, `-Mode Revoke -Apply`; cada chamada exige a mesma confirmação interativa. `Revoke` é terminal para a membership sintética B. Para backup/restauração e atualização/rollback, siga os runbooks abaixo; eles exigem share SMB e alvo de restore reais, aprovados pelo owner.
+O segundo `Plan` deve imprimir `PLAN: synthetic fixture membership B is active; no records changed.` O provisionamento só aceita a base inicial limpa. As operações de lifecycle também exigem que não existam linhas comerciais além dos seis conjuntos de seed da fixture.
+
+### Cenários da fixture sem descarte de dados
+
+Prepare cópias isoladas independentes de uma mesma baseline aprovada, antes de
+provisionar qualquer fixture. Não faça os cenários em sequência sobre a mesma
+base, não restaure por cima da origem e não remova registros para reabilitar o
+CLI.
+
+1. **Lifecycle:** na cópia `lifecycle`, execute `Suspend`, `Activate`, `Revoke`
+   nessa ordem. Depois de `Revoke`, execute `Activate` e confirme a recusa
+   explícita `FAIL: revoked synthetic membership is terminal; no record was
+   changed.` O `Plan` deve continuar `revoked`; não deve haver papel cashier
+   reintroduzido. A suspensão continua reversível por ativação.
+2. **Caixa aberto/fechado:** na cópia `cash`, abra uma sessão de caixa da
+   membership B. `Suspend` e `Revoke` devem falhar com a recusa de caixa aberto
+   sem mudar a sessão. Feche o caixa pela aplicação e salve os IDs/valores; a
+   sessão encerrada permanece. Como o registro comercial continua no banco, o
+   CLI passa a recusar lifecycle com conflito de fixture, sem reabertura ou
+   exclusão do caixa.
+3. **Venda sintética:** na cópia `sale`, registre uma venda não fiscal pela
+   aplicação. Salve venda, pagamento, estoque e auditoria. Tentativas de
+   `Suspend`/`Revoke` pelo CLI devem falhar por dados operacionais inesperados;
+   compare os registros antes/depois e confirme preservação integral.
+4. **Dados alheios:** em outra cópia, crie uma linha operacional de teste fora
+   da fixture e confirme que `Plan` e Apply são recusados sem alterar essa linha.
+
+Cada cópia exige aprovação e isolamento comprováveis. A restauração/clone físico
+para essa matriz continua condicionada ao gate de backup/restauração #239. Até
+existir esse alvo, os quatro cenários estão **PREPARED / NOT RUN**, não PASS.
+Não use a base de vendas para lifecycle depois que ela contiver registros.
+
+### Atualização assinada do bundle anterior para o candidato
+
+Preencha os quatro pins por canal independente: manifesto e publisher instalados
+e manifesto e publisher candidatos. Use bundles distintos; o gate PLAN verifica
+backup local e cópia SMB externa, serviço parado, migrations sem downgrade e
+helpers assinados. A assinatura/hash do candidato deve ser conferida antes do
+PLAN e novamente pelo Apply. Os valores abaixo são placeholders, não aprovações:
+
+```powershell
+$installedDir = Join-Path $env:ProgramFiles 'EsteriumERP'
+$candidateBundleDir = 'D:\ApprovedMedia\EsteriumERP-candidate'
+$backupDir = 'D:\Esterium\Backups'
+$externalBackupDir = '\\backup-host\esterium'
+$oldManifestSHA256 = '<SHA-256 independente do bundle atualmente instalado>'
+$oldPublisherThumbprint = '<publisher independente do bundle atualmente instalado>'
+$candidateManifestSHA256 = '<SHA-256 independente do bundle candidato>'
+$candidatePublisherThumbprint = '<publisher independente do bundle candidato>'
+$oldTools = Join-Path $installedDir 'tools'
+$candidateTools = Join-Path $candidateBundleDir 'tools'
+
+& (Join-Path $oldTools 'check-esterium-signed-release.ps1') -BundleDir $installedDir -ExpectedManifestSHA256 $oldManifestSHA256 -ExpectedPublisherThumbprint $oldPublisherThumbprint
+& (Join-Path $candidateTools 'check-esterium-signed-release.ps1') -BundleDir $candidateBundleDir -ExpectedManifestSHA256 $candidateManifestSHA256 -ExpectedPublisherThumbprint $candidatePublisherThumbprint
+& (Join-Path $candidateTools 'check-esterium-backup-integrity.ps1') -BackupDir $backupDir -ExternalBackupDir $externalBackupDir
+& (Join-Path $candidateTools 'plan-esterium-windows-upgrade.ps1') -InstalledDir $installedDir -CandidateBundleDir $candidateBundleDir -BackupDir $backupDir -ExternalBackupDir $externalBackupDir -ApprovedInstalledManifestSHA256 $oldManifestSHA256 -TrustedInstalledPublisherThumbprint $oldPublisherThumbprint
+```
+
+Revise todas as linhas do PLAN. Só com cada gate verde, serviço já parado,
+backup íntegro local/SMB verificado e cópia externa preservada, aplique o
+update apenas de arquivos da aplicação:
+
+```powershell
+& (Join-Path $candidateTools 'apply-esterium-app-update.ps1') -InstalledDir $installedDir -CandidateBundleDir $candidateBundleDir -BackupDir $backupDir -ExternalBackupDir $externalBackupDir -ApprovedManifestSHA256 $candidateManifestSHA256 -TrustedPublisherThumbprint $candidatePublisherThumbprint -ApprovedInstalledManifestSHA256 $oldManifestSHA256 -TrustedInstalledPublisherThumbprint $oldPublisherThumbprint -Apply
+```
+
+O Apply repete os gates antes da troca, exige migrations SQL idênticas e mantém
+rollback. Não use o artefato sintético de CI como mídia de loja. Se qualquer
+pin, assinatura, backup, migration ou estado de serviço divergir, não aplique;
+preserve a instalação e os backups para revisão.
 
 ## Evidência física anterior e pendente
 

@@ -125,10 +125,43 @@ repository runbooks alongside the checks below:
 - [`docs/offline-pdv.md`](../offline-pdv.md)
 
 For the multi-company fixture, bootstrap the first company with the exact
-synthetic base identity and run the signed `Plan`/`Provision` commands in the
-[Foundation acceptance handoff](foundation-final-acceptance.md). That tool
-creates company B, the shared user, the company-A-only user, roles, and minimal
-catalog/stock fixtures transactionally. Do not create these records with SQL.
+base identity and run the signed `Plan`/`Provision` commands in the [Foundation
+acceptance handoff](foundation-final-acceptance.md). Accepted profiles are the
+exact bootstrap placeholder, the marked synthetic base, or the exact prior lab
+identity only when its unique administrator is `final-admin@esterium.invalid`.
+The legacy profile requires the pinned signed-install receipt and live service
+dependency check. The tool creates company B, the shared user, the
+company-A-only user, roles, and minimal catalog/stock fixtures transactionally.
+Do not create these records with SQL.
+
+The fixture CLI is deliberately stricter than normal application operations.
+After provision, its Plan/lifecycle gate accepts only the six identified seed
+table sets. A real test cash session, sale, or unrelated operational row causes
+it to refuse; it will not clean or rewrite those records. Prepare independent
+isolated copies from the same clean, approved baseline before running the cash,
+sale, unrelated-data, and lifecycle CLI scenarios. Never restore over the
+source. The physical clone/restore gate remains pending under #239, so these
+manual scenarios are PREPARED / NOT RUN until the owner has an approved isolated
+target.
+
+Use one isolated copy per scenario and save table counts/record IDs before and
+after each CLI attempt:
+
+- `cash`: open a B cash session through the application; `Suspend` and `Revoke`
+  must both refuse with the open-cash result and leave membership unchanged.
+  Close cash through the application, then verify the closed session remains;
+  do not run another lifecycle command on this populated copy.
+- `sale`: create one synthetic non-fiscal sale through the application. The
+  fixture CLI must refuse the populated state; sale, stock, and membership
+  records must remain unchanged.
+- `unrelated-data`: create a record outside the fixture through a supported
+  application flow. `Plan`/`Apply` must refuse without deleting or rewriting it.
+- `lifecycle`: keep operational tables at the exact fixture seed state; run the
+  suspend/activate/revoke/activate-refusal sequence below and compare company A
+  and all business fixture records before and after.
+
+Never use SQL or cleanup to make any scenario pass. Recreate a scenario only
+from its separately approved clean copy.
 
 ## Manual homologation checklist
 
@@ -140,11 +173,11 @@ result is observed and the evidence contains no credentials or real data.
 |---:|---|---|---|
 | 1 | Start from the clean VM snapshot. Verify installer signature, approved publisher thumbprint, SHA-256, and workflow provenance; install the approved package. | Installer accepts the approved package and completes without bypassing a gate. | Save sanitized installer log, artifact hash, OS/build, and screenshot. Pass only if all integrity checks match. |
 | 2 | Start the installed services and perform the first access with a synthetic administrator created through the documented bootstrap flow. | Health/readiness succeeds; login creates a company-scoped session and HttpOnly refresh cookie. | Save service status and sanitized login result. Pass only if no token/cookie is captured and the correct company is active. |
-| 3 | Run the signed fixture `Plan`, confirm the exact clean synthetic base, then run `Provision` as described in the Foundation handoff. | The base company and distinct synthetic company B exist as separate tenants; no existing business rows were present or changed. | Save sanitized Plan/Provision output and company identifiers. Pass only if there are exactly two fixture companies and no SQL was run manually. |
+| 3 | Run the signed fixture `Plan`, confirm the exact clean base profile and protected signed-install evidence, then run `Provision` as described in the Foundation handoff. | The base company and distinct synthetic company B exist as separate tenants; no existing business rows were present or changed. | Save sanitized Plan/Provision output, profile, audit event for legacy adoption when applicable, and company identifiers. Pass only if the base is an exact allowlisted profile and no SQL was run manually. |
 | 4 | Verify the fixture's explicitly linked shared user and the user linked only to company A. | Memberships are explicit and active; the shared user's memberships are A+B and the second user's membership is A only. | Save membership screen and sanitized tenant-list results. Pass only if the single-company user sees only A. |
 | 5 | Verify the manager role on company A and cashier role on company B for the shared user. | Permission set follows the active tenant and is reloaded after switching. | Save role setup and before/after permission screens. Pass only if a permission granted in one company is not inherited in the other. |
-| 6 | Open a source-company cash register with a synthetic opening amount. | Source cash session is open and associated with the source company. | Save register/session IDs and opening screen. Pass only if no other company's register is changed. |
-| 7 | Create one synthetic sale in the source company using a test product and payment. | Sale, payment, stock effect, and audit record remain in the source tenant. | Save synthetic sale ID and sanitized UI/API evidence. Pass only if totals reconcile and no fiscal transmission occurs. |
+| 6 | On the isolated `cash` copy, open and then close a source-company cash register with a synthetic opening amount. Confirm the recorded session and cash movement after close. | The open session belongs to the source company; close persists its records. An open target cash blocks fixture Suspend/Revoke without mutation. After close, fixture lifecycle remains refused because cash records now exist. | Save register/session IDs, open/close screens, sanitized CLI refusal, and before/after row fingerprints from supported diagnostics. Pass only if no record is deleted, reassigned, reopened, or changed by the refused CLI operation. |
+| 7 | On a separate isolated `sale` copy, create one synthetic sale in the source company using a test product and payment. Attempt fixture lifecycle only to confirm fail-closed refusal, then inspect the sale state. | Sale, payment, stock effect, and audit record remain in the source tenant; fixture CLI refuses additional operational rows and does not alter them. | Save synthetic sale ID, sanitized UI/API evidence, refusal, and before/after record fingerprints. Pass only if totals reconcile, data remains unchanged, and no fiscal transmission occurs. |
 | 8 | With no pending/review queue records, select the destination company and confirm the switch. | Server rotates refresh token and session generation atomically; destination session and permissions load. | Save from/to tenant IDs, generation delta, response status, and UI screenshot without credential values. Pass only if the prior generation is rejected. |
 | 9 | Search source sale/product/customer IDs while in destination; then search destination records while back in source. | No cross-company records or permissions are visible or writable. | Save sanitized query results for both directions. Pass only if all foreign-tenant reads/writes are denied or absent. |
 | 10 | Return to the source company after recording its open cash context. | Source cash session and source-only cached context are recovered; destination cash remains separate. | Save source/destination cash session IDs before and after return. Pass only if neither session is reassigned or closed automatically. |
@@ -152,12 +185,30 @@ result is observed and the evidence contains no credentials or real data.
 | 12 | Create pending, attention/review, and legacy unowned queue records. Attempt a company switch from another tab. | Every unresolved or legacy record blocks the switch; no record is discarded or transferred. | Save before/after counts and sanitized tab screenshots. Pass only if switch endpoint is not called and all records remain intact. |
 | 13 | Restore network and explicitly review/flush the source queue. | The original idempotency key is used once; the sale appears only in its source company. | Save request correlation ID and resulting sale ID without credentials. Pass only if there is no duplicate and no destination-company copy. |
 | 14 | Open two tabs in one session and a second independent session for the same user. Switch the first session while the other tab and independent session are active. | Same-family stale tabs lose old access; independent family stays valid in its original company. | Save sanitized tab/session status and family-generation fingerprints only. Pass only if no bearer from the old generation succeeds. |
-| 15 | Suspend a destination membership and separately revoke one role while sessions are open. Attempt switch and protected operations. | Suspended membership cannot be selected; changed permissions take effect without a global session escalation. | Save role/membership before/after and sanitized 401/403/API outcomes. Pass only if valid unrelated sessions remain correctly scoped. |
+| 15 | Use the product's supported membership/role administration flow to suspend a destination membership and separately revoke one role while sessions are open. This is distinct from the fixture CLI lifecycle commands. | Suspended membership cannot be selected; changed permissions take effect without a global session escalation. | Save role/membership before/after and sanitized 401/403/API outcomes. Pass only if valid unrelated sessions remain correctly scoped. |
 | 16 | Restart the backend service while a valid session exists. | Session state remains authoritative in Garnet; stale generations remain invalid. | Save service logs with secrets redacted and post-restart status. Pass only if startup security probes succeed and no memory fallback is used. |
 | 17 | Restart Windows using the normal shutdown flow. | PostgreSQL, Garnet, and Esterium services recover with TLS/ACL/AOF policy intact; company/cash state is preserved. | Save service status, health/readiness, and synthetic record checks. Pass only if no manual security bypass is required. |
 | 18 | Create and verify a synthetic backup, then restore it to the separate isolated database/VM using the documented procedure. | Restore completes without touching the source database; company and transaction counts reconcile. | Save backup/restore hashes, migration version, duration, and comparison report. Pass only if the restore target is isolated and integrity checks match. |
 | 19 | Apply the approved application update using the supported plan/apply process while retaining the pre-update backup. | Old/new replica mixing is avoided; incompatible legacy JWTs require explicit login; offline queue and cash are preserved. | Save before/after versions, approved package hash, migration state, and sanitized login/queue/cash checks. Pass only if no pending sale or cash session is lost or replayed. |
 | 20 | Run final integrity checks: versions, hashes, TLS, ACL, AOF, migration state, service health, tenant tests, and backup status. | All gates and manual checks are green; residual #273 status is accurately recorded. | Attach a signed checklist with evidence links. Pass only if every mandatory row passes and no unresolved critical failure remains. |
+
+### Fixture lifecycle CLI — separate isolated scenario
+
+On a separate `lifecycle` copy with a freshly provisioned fixture and no
+operational cash/sale data, run the signed commands in this order:
+
+1. `Plan` must report B as active.
+2. `Suspend` then `Activate`; each returns the expected state and preserves
+   company A.
+3. `Revoke`; `Plan` must report B as revoked.
+4. `Activate` must fail with the terminal-revocation message, and a second
+   `Plan` must still report revoked. No cashier role or active membership may
+   reappear.
+
+Do not run any further fixture lifecycle command on the `cash`, `sale`, or
+`unrelated-data` copies. The fixture transaction locks application tables in
+PostgreSQL `SHARE` mode; normal DML waits until validation/Apply releases the
+locks. A lock timeout is a refusal, not a partial PASS.
 
 ## Final acceptance boundary
 
