@@ -43,8 +43,9 @@ independente do artefato antes de qualquer uso físico.
   estoque, sem vendas, XML ou chamada SEFAZ.
 - Provisionamento só aceita a identidade placeholder exata `Empresa Padrão`
   com CNPJ `00000000000000`, banco local com TLS `verify-full`, schema atual,
-  papel PostgreSQL sem privilégios elevados e todas as tabelas de dados
-  operacionais inventariadas nas migrations vazias. Cada transição revalida essa identidade e recusa estado operacional
+  único administrador inicial e suas memberships padrão, papel PostgreSQL sem
+  privilégios elevados e todas as tabelas de dados operacionais inventariadas
+  nas migrations vazias. Cada transição revalida essa identidade e recusa estado operacional
   adicional. Senhas seguem por stdin; Apply exige opt-in e confirmação literal.
 - Fixture hospedada verifica idempotência concorrente, recusa fora de
   `APP_ENV=homologation`, suspensão/reativação/revogação e isolamento/RBAC por

@@ -283,6 +283,12 @@ func checkInitialDatabase(ctx context.Context, db reader, fixture fixtureIDs) er
 	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id JOIN user_tenant_roles utr ON utr.user_id=ut.user_id AND utr.tenant_id=ut.tenant_id JOIN roles r ON r.id=utr.role_id WHERE ut.tenant_id=$1 AND ut.active AND u.active AND r.name='admin')", companyID).Scan(&activeAdmin); err != nil || !activeAdmin {
 		return ErrUnsafeState
 	}
+	var users, memberships, scopedRoles, legacyRoles int
+	if err := db.QueryRow(ctx, "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM user_tenants), (SELECT count(*) FROM user_tenant_roles), (SELECT count(*) FROM user_roles)").
+		Scan(&users, &memberships, &scopedRoles, &legacyRoles); err != nil ||
+		users != 1 || memberships != 1 || scopedRoles != 1 || legacyRoles != 1 {
+		return ErrUnsafeState
+	}
 	if err := ensureTenantTablesEmpty(ctx, db, nil); err != nil {
 		return ErrUnsafeState
 	}

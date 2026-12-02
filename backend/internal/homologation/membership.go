@@ -28,6 +28,10 @@ func inspectFixture(ctx context.Context, db reader, fixture fixtureIDs) (Snapsho
 		!isBootstrapPlaceholderCompany(companyALegalName, companyATradeName, companyACNPJ) {
 		return Snapshot{}, ErrFixtureConflict
 	}
+	var activeAdmin bool
+	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id JOIN user_tenant_roles utr ON utr.user_id=ut.user_id AND utr.tenant_id=ut.tenant_id JOIN roles r ON r.id=utr.role_id WHERE ut.tenant_id=$1 AND ut.active AND u.active AND r.name='admin')", companyA).Scan(&activeAdmin); err != nil || !activeAdmin {
+		return Snapshot{}, ErrFixtureConflict
+	}
 	if err := expectCount(ctx, db, 1, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND action='homologation.synthetic.provision' AND resource_type='homologation_fixture' AND resource_id=$1", fixture.companyB); err != nil {
 		return Snapshot{}, err
 	}
@@ -74,6 +78,16 @@ func inspectFixture(ctx context.Context, db reader, fixture fixtureIDs) (Snapsho
 	case !sharedBActive && totalRoles == 0:
 		membership = StateRevoked
 	default:
+		return Snapshot{}, ErrFixtureConflict
+	}
+	expectedScopedRoles := 4
+	if membership == StateRevoked {
+		expectedScopedRoles--
+	}
+	var users, memberships, scopedRoles, legacyRoles int
+	if err := db.QueryRow(ctx, "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM user_tenants), (SELECT count(*) FROM user_tenant_roles), (SELECT count(*) FROM user_roles)").
+		Scan(&users, &memberships, &scopedRoles, &legacyRoles); err != nil ||
+		users != 3 || memberships != 4 || scopedRoles != expectedScopedRoles || legacyRoles != 1 {
 		return Snapshot{}, ErrFixtureConflict
 	}
 	if err := expectCount(ctx, db, 0, "SELECT count(*) FROM user_roles WHERE user_id IN ($1,$2)", fixture.sharedUser, fixture.firstUser); err != nil {
