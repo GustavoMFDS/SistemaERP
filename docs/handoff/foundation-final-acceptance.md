@@ -14,23 +14,29 @@
 | Base Foundation | `codex/integration-212-215-20261101` em `baeb6cbb741afd7d109b780f7e31b0fbb46fc523` |
 | Head-base revisado | `d46f602f679891b00c9257643cc4181f1f98a2e2` |
 | Commit funcional desta revisão | `5737cec07a64b1c5c3ff5deb50ce20e9911dfe69` |
+| Commit dos testes focais REV-02 | `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
 | Migrações SQL | Sem alterações; fixture exige schema 56 ou superior e mantém as migrations idênticas |
 | Head final publicado | PR #276 aponta para a branch candidata e contém este handoff; SHA exato fica nos metadados do PR |
-| Gate Windows hospedado | PASS — [Esterium Windows Setup #536](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46934753678), SHA `de77cbf9f169aac4e0bebdb3b9b81eaf029d56ac`; opt-in experimental EDB real SKIPPED |
+| CI geral hospedado | PASS — [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, evento `pull_request`, head `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
+| Gate Windows hospedado | PASS — [Windows Setup #538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [Windows Setup PR run](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612), head `64bfbf10b14309dca511a2ced6d3495a49d2ce35`; opt-ins independentes skipped |
 | VM/VirtualBox e ERP existente | Não acessados nem modificados; nenhuma instalação local foi executada |
 | `main` | Intocada |
 
 O commit funcional parte da árvore do recurso já integrado ao Foundation. O PR #275
 está fechado/mergeado; seus hashes e artefatos são evidência histórica, não mídia
-para esta homologação. CI 21/21 e Windows Setup 6 success/4 opt-in skipped são
-evidência histórica do head `d46f602`; não comprovam o candidato desta revisão.
-O run #536 foi iniciado por `workflow_dispatch` no head `de77cbf`, pois o push da
-branch não gerou uma nova execução automática. Os dez jobs aplicáveis terminaram
-com nove `success` e o experimento EDB real `skipped`. ZIP/EDB e os serviços
+para esta homologação. O CI geral #46941726464 passou 21/21 no head de código e
+testes `64bfbf10b14309dca511a2ced6d3495a49d2ce35`. A tentativa manual `workflow_dispatch` de `ci.yml` retornou
+HTTP 422 porque o workflow não declara esse evento; o push posterior dos testes
+gerou o evento `pull_request` válido e o gate completo passou. O Windows Setup
+manual #538 e o run de PR #46941726612 também passaram no mesmo SHA. O teste
+`unsigned-real-readonly-plan` e os opt-ins independentes ficaram `skipped` pelas
+condições do evento. O run #537, iniciado antes de incluir a integração REV-02,
+foi cancelado como supersedido e não conta como evidência. ZIP/EDB e os serviços
 PostgreSQL/Garnet rodaram somente em runners GitHub descartáveis; nenhuma VM ou
-instalação do usuário foi acessada. A aprovação independente da mídia segue
-necessária antes de uso físico. A tentativa ZIP anterior continua registrada
-como falha sem causa estabelecida.
+instalação do usuário foi acessada. O Windows Setup filtra paths de código; o
+commit posterior deste handoff altera somente documentação. A aprovação
+independente da mídia segue necessária antes de uso físico. A tentativa ZIP
+anterior continua registrada como falha sem causa estabelecida.
 
 ## Gates locais deste candidato
 
@@ -39,22 +45,22 @@ como falha sem causa estabelecida.
 | Testes focais Go | PASS — `go test -count=1 ./internal/homologation ./cmd/esterium-provision-homologation` | Inclui perfis legados, base populada, URL/pgx, lock inventory, caixa aberto e revogação terminal |
 | `go test ./...` | PASS — repetido com loopback local permitido pelo gate; primeira execução sandbox bloqueou sockets de testes existentes | Não comprova PostgreSQL/Garnet instalados |
 | `go vet ./...` | PASS | Análise estática; não substitui integração |
-| Integração DML PostgreSQL | PASS em #536 nos labs ZIP e EDB; SKIPPED localmente pelo guard de runner Windows/GitHub descartável | Log: DML normal aguardou `SHARE` locks e retomou após liberação; sem linha de produto alterada |
+| Integração PostgreSQL | PASS em #538 nos labs ZIP e EDB; SKIPPED localmente pelo guard de runner Windows/GitHub descartável | Logs provam PGHOST/PGSSLMODE/PGSSLROOTCERT recusados, DML normal aguardando `SHARE` locks e retomando após liberação; cash aberto bloqueia suspend/revoke; cash fechado e venda/item/pagamento sintéticos permanecem íntegros após recusa |
 | Web build | PASS — `npm run build` | Build sem E2E de serviço instalado localmente |
 | ESLint | PASS — zero erros; um warning pré-existente em `web/src/pages/PDVPage.tsx:434` | Warning fora do diff deste PR |
-| Playwright e navegador instalado | PASS no laboratório Windows #536 para ZIP e EDB | `npm run test:e2e -- --list` local descobriu 238 casos/94 arquivos; suíte local não executada |
+| Playwright e navegador instalado | PASS no laboratório Windows #538 para ZIP e EDB | `npm run test:e2e -- --list` local descobriu 238 casos/94 arquivos; suíte local não executada |
 | `test:assets` + `test:brand` | PASS | Ícones/manifesto e metadados compilados conferidos |
 | Parser PowerShell + `git diff --check` + gofmt | PASS | Sintaxe/whitespace; não equivale a assinatura ou Apply |
-| CI geral no head documental | NOT RUN — pushes na branch não geraram evento `pull_request`; `gh workflow run ci.yml` respondeu HTTP 422 porque `ci.yml` não declara `workflow_dispatch` | Equivalentes locais `go test ./...`, `go vet ./...`, build/lint/assets/brand, PowerShell parser e `git diff --check` passaram; não alterei workflow fora do escopo |
+| CI geral no código/testes do candidato | PASS — [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, `pull_request`, SHA `64bfbf10b14309dca511a2ced6d3495a49d2ce35` | O commit posterior deste handoff é somente documental; tentativa separada de `workflow_dispatch` recebeu HTTP 422 pois `ci.yml` não declara esse evento. Nenhum workflow foi alterado |
 
 ## Resolução da revisão de aceite (#276)
 
 | Apontamento | Resolução | Evidência e limite |
 |---|---|---|
 | REV-01 — adoção do laboratório anterior | Aceita apenas a tripla exata `Esterium Final Laboratorio Ltda` / `Esterium Final` / `00000000000191`, com admin ativo `final-admin@esterium.invalid`; exige recibo protegido, hash de manifesto e publisher aprovados independentemente, serviço ativo, dependências verificadas e base limpa. Adoção gera evento auditável na transação do fixture. | Testes cobrem variantes de identidade, admin incorreto e base com venda; nenhum dado é apagado nem identidade comercial alterada. |
-| REV-02 — lifecycle após operações | Provisionamento inicial permanece estrito. Suspensão/revogação com caixa-alvo aberto retorna `ErrOpenCash`; dados operacionais alheios continuam causando recusa. Plano manual separa cópias limpas `cash`, `sale`, `unrelated-data` e `lifecycle`, sem limpeza ou reescrita. | Teste de caixa aberto e fixture hospedada com DML normal aguardando `SHARE` locks. Cenários físicos dessas cópias seguem preparados e não executados nesta tarefa, conforme limite sem VM. |
+| REV-02 — lifecycle após operações | Provisionamento inicial permanece estrito. Suspensão/revogação com caixa-alvo aberto retorna `ErrOpenCash`; caixa encerrado, venda e demais dados operacionais causam recusa sem apagar ou reescrever registros. Plano manual separa cópias limpas `cash`, `sale`, `unrelated-data` e `lifecycle`. | `TestFixtureRefusalPreservesCashAndSaleRows` passou nos labs ZIP/EDB de #538: cria caixa sintético aberto, verifica recusa; fecha o caixa, grava venda/item/pagamento sintéticos, verifica recusas e preservação. Os cenários físicos com caixa e venda pela aplicação continuam preparados e não executados nesta tarefa, conforme limite sem VM. |
 | REV-03 — revogação terminal | `Activate` após `Revoke` retorna erro sanitizado antes de qualquer DML; cashier não é reinserido. `Suspend` continua reversível. | Teste da máquina de estados, teste da mensagem CLI e roteiro lifecycle separado; sem mutação confirmada no caso recusado. |
-| PostgreSQL e concorrência | URL pgx é limitada a loopback, user/password/database/port explícitos, CA local e `verify-full`; duplicatas, aliases, fallbacks, query keys extras e qualquer `PG*` ambiente não vazio são recusados. Config efetiva pgx é comparada antes do pool. `SHARE` locks ordenados mais timeout cobrem validação e Apply. | Testes unitários e log do run #536 cobrem parsing/config efetiva, overrides e DML concorrente; nenhuma linha foi alterada pelo UPDATE de prova, que foi revertido. |
+| PostgreSQL e concorrência | URL pgx é limitada a loopback, user/password/database/port explícitos, CA local e `verify-full`; duplicatas, aliases, fallbacks, query keys extras e qualquer `PG*` ambiente não vazio são recusados. Config efetiva pgx é comparada antes do pool. `SHARE` locks ordenados mais timeout cobrem validação e Apply. | Testes unitários e logs do #538 cobrem parsing/config efetiva, overrides e DML concorrente; nenhuma linha de produto foi alterada pelo UPDATE de prova, que foi revertido. |
 | Atualização assinada | Handoff preserva pins independentes antigo/novo de manifesto e publisher, backup local/externo, PLAN, Apply explícito e rollback. | Procedimento preparado; não aplicado a instalação física nesta tarefa. |
 
 ## Mudanças e salvaguardas
