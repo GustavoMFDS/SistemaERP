@@ -18,23 +18,26 @@
 | Migrações SQL | Sem alterações; fixture exige schema 56 ou superior e mantém as migrations idênticas |
 | Head final publicado | PR #276 aponta para a branch candidata e contém este handoff; SHA exato fica nos metadados do PR |
 | CI geral hospedado | PASS — [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, evento `pull_request`, head `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
-| Gate Windows hospedado | PASS — [Windows Setup #538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [Windows Setup PR run](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612), head `64bfbf10b14309dca511a2ced6d3495a49d2ce35`; opt-ins independentes skipped |
+| Gate Windows hospedado | PASS — [Windows Setup #539](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46946970360) no head `d5c0eb5b2e69535e6f6e540b805e8f951fa71d3c`; [#538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [run de PR](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612) também passaram no código/teste `64bfbf10`; opt-in independente skipped |
 | VM/VirtualBox e ERP existente | Não acessados nem modificados; nenhuma instalação local foi executada |
 | `main` | Intocada |
 
 O commit funcional parte da árvore do recurso já integrado ao Foundation. O PR #275
 está fechado/mergeado; seus hashes e artefatos são evidência histórica, não mídia
 para esta homologação. O CI geral #46941726464 passou 21/21 no head de código e
-testes `64bfbf10b14309dca511a2ced6d3495a49d2ce35`. A tentativa manual `workflow_dispatch` de `ci.yml` retornou
-HTTP 422 porque o workflow não declara esse evento; o push posterior dos testes
-gerou o evento `pull_request` válido e o gate completo passou. O Windows Setup
-manual #538 e o run de PR #46941726612 também passaram no mesmo SHA. O teste
-`unsigned-real-readonly-plan` e os opt-ins independentes ficaram `skipped` pelas
-condições do evento. O run #537, iniciado antes de incluir a integração REV-02,
-foi cancelado como supersedido e não conta como evidência. ZIP/EDB e os serviços
+testes `64bfbf10b14309dca511a2ced6d3495a49d2ce35`. O head documental #d5 e este
+commit do handoff não têm execução reportada de CI geral: `ci.yml` não declara
+`workflow_dispatch` (a tentativa manual respondeu HTTP 422), e não há check de
+CI geral no SHA documental atual. O Windows Setup manual #539
+passou no SHA exato #d5; #538 e o run de PR #46941726612 passaram no mesmo código
+e teste `64bfbf10`. O teste `unsigned-real-readonly-plan` e os opt-ins
+independentes ficaram `skipped` pelas condições/inputs; nenhum workflow foi
+alterado. O run #537, iniciado antes de incluir a integração REV-02, foi
+cancelado como supersedido e não conta como evidência. ZIP/EDB e os serviços
 PostgreSQL/Garnet rodaram somente em runners GitHub descartáveis; nenhuma VM ou
 instalação do usuário foi acessada. O Windows Setup filtra paths de código; o
-commit posterior deste handoff altera somente documentação. A aprovação
+commit atual deste handoff altera somente documentação e não altera os paths
+avaliados pelo Windows Setup. A aprovação
 independente da mídia segue necessária antes de uso físico. A tentativa ZIP
 anterior continua registrada como falha sem causa estabelecida.
 
@@ -45,22 +48,22 @@ anterior continua registrada como falha sem causa estabelecida.
 | Testes focais Go | PASS — `go test -count=1 ./internal/homologation ./cmd/esterium-provision-homologation` | Inclui perfis legados, base populada, URL/pgx, lock inventory, caixa aberto e revogação terminal |
 | `go test ./...` | PASS — repetido com loopback local permitido pelo gate; primeira execução sandbox bloqueou sockets de testes existentes | Não comprova PostgreSQL/Garnet instalados |
 | `go vet ./...` | PASS | Análise estática; não substitui integração |
-| Integração PostgreSQL | PASS em #538 nos labs ZIP e EDB; SKIPPED localmente pelo guard de runner Windows/GitHub descartável | Logs provam PGHOST/PGSSLMODE/PGSSLROOTCERT recusados, DML normal aguardando `SHARE` locks e retomando após liberação; cash aberto bloqueia suspend/revoke; cash fechado e venda/item/pagamento sintéticos permanecem íntegros após recusa |
+| Integração PostgreSQL | PASS em #539 nos labs ZIP e EDB; SKIPPED localmente pelo guard de runner Windows/GitHub descartável | Logs provam PGHOST/PGSSLMODE/PGSSLROOTCERT recusados, DML normal aguardando `SHARE` locks e retomando após liberação; cash aberto bloqueia suspend/revoke; cash fechado e venda/item/pagamento sintéticos permanecem íntegros após recusa |
 | Web build | PASS — `npm run build` | Build sem E2E de serviço instalado localmente |
 | ESLint | PASS — zero erros; um warning pré-existente em `web/src/pages/PDVPage.tsx:434` | Warning fora do diff deste PR |
-| Playwright e navegador instalado | PASS no laboratório Windows #538 para ZIP e EDB | `npm run test:e2e -- --list` local descobriu 238 casos/94 arquivos; suíte local não executada |
+| Playwright e navegador instalado | PASS no laboratório Windows #539 para ZIP e EDB | `npm run test:e2e -- --list` local descobriu 238 casos/94 arquivos; suíte local não executada |
 | `test:assets` + `test:brand` | PASS | Ícones/manifesto e metadados compilados conferidos |
 | Parser PowerShell + `git diff --check` + gofmt | PASS | Sintaxe/whitespace; não equivale a assinatura ou Apply |
-| CI geral no código/testes do candidato | PASS — [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, `pull_request`, SHA `64bfbf10b14309dca511a2ced6d3495a49d2ce35` | O commit posterior deste handoff é somente documental; tentativa separada de `workflow_dispatch` recebeu HTTP 422 pois `ci.yml` não declara esse evento. Nenhum workflow foi alterado |
+| CI geral no código/testes do candidato | PASS — [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, `pull_request`, SHA `64bfbf10b14309dca511a2ced6d3495a49d2ce35` | #d5 e este commit são apenas handoff documental; não geraram CI geral. `workflow_dispatch` recebeu HTTP 422 pois `ci.yml` não declara esse evento. Nenhum workflow foi alterado |
 
 ## Resolução da revisão de aceite (#276)
 
 | Apontamento | Resolução | Evidência e limite |
 |---|---|---|
 | REV-01 — adoção do laboratório anterior | Aceita apenas a tripla exata `Esterium Final Laboratorio Ltda` / `Esterium Final` / `00000000000191`, com admin ativo `final-admin@esterium.invalid`; exige recibo protegido, hash de manifesto e publisher aprovados independentemente, serviço ativo, dependências verificadas e base limpa. Adoção gera evento auditável na transação do fixture. | Testes cobrem variantes de identidade, admin incorreto e base com venda; nenhum dado é apagado nem identidade comercial alterada. |
-| REV-02 — lifecycle após operações | Provisionamento inicial permanece estrito. Suspensão/revogação com caixa-alvo aberto retorna `ErrOpenCash`; caixa encerrado, venda e demais dados operacionais causam recusa sem apagar ou reescrever registros. Plano manual separa cópias limpas `cash`, `sale`, `unrelated-data` e `lifecycle`. | `TestFixtureRefusalPreservesCashAndSaleRows` passou nos labs ZIP/EDB de #538: cria caixa sintético aberto, verifica recusa; fecha o caixa, grava venda/item/pagamento sintéticos, verifica recusas e preservação. Os cenários físicos com caixa e venda pela aplicação continuam preparados e não executados nesta tarefa, conforme limite sem VM. |
+| REV-02 — lifecycle após operações | Provisionamento inicial permanece estrito. Suspensão/revogação com caixa-alvo aberto retorna `ErrOpenCash`; caixa encerrado, venda e demais dados operacionais causam recusa sem apagar ou reescrever registros. Plano manual separa cópias limpas `cash`, `sale`, `unrelated-data` e `lifecycle`. | `TestFixtureRefusalPreservesCashAndSaleRows` passou nos labs ZIP/EDB de #539: cria caixa sintético aberto, verifica recusa; fecha o caixa, grava venda/item/pagamento sintéticos, verifica recusas e preservação. Os cenários físicos com caixa e venda pela aplicação continuam preparados e não executados nesta tarefa, conforme limite sem VM. |
 | REV-03 — revogação terminal | `Activate` após `Revoke` retorna erro sanitizado antes de qualquer DML; cashier não é reinserido. `Suspend` continua reversível. | Teste da máquina de estados, teste da mensagem CLI e roteiro lifecycle separado; sem mutação confirmada no caso recusado. |
-| PostgreSQL e concorrência | URL pgx é limitada a loopback, user/password/database/port explícitos, CA local e `verify-full`; duplicatas, aliases, fallbacks, query keys extras e qualquer `PG*` ambiente não vazio são recusados. Config efetiva pgx é comparada antes do pool. `SHARE` locks ordenados mais timeout cobrem validação e Apply. | Testes unitários e logs do #538 cobrem parsing/config efetiva, overrides e DML concorrente; nenhuma linha de produto foi alterada pelo UPDATE de prova, que foi revertido. |
+| PostgreSQL e concorrência | URL pgx é limitada a loopback, user/password/database/port explícitos, CA local e `verify-full`; duplicatas, aliases, fallbacks, query keys extras e qualquer `PG*` ambiente não vazio são recusados. Config efetiva pgx é comparada antes do pool. `SHARE` locks ordenados mais timeout cobrem validação e Apply. | Testes unitários e logs do #539 cobrem parsing/config efetiva, overrides e DML concorrente; nenhuma linha de produto foi alterada pelo UPDATE de prova, que foi revertido. |
 | Atualização assinada | Handoff preserva pins independentes antigo/novo de manifesto e publisher, backup local/externo, PLAN, Apply explícito e rollback. | Procedimento preparado; não aplicado a instalação física nesta tarefa. |
 
 ## Mudanças e salvaguardas
