@@ -42,7 +42,7 @@ func (h *AuditHandler) List(w http.ResponseWriter, r *http.Request) {
 		Offset:       offset,
 	}
 	if err := validateAuditFilter(filter); err != nil {
-		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
+		writeError(w, r, http.StatusUnprocessableEntity, "validation_error", err.Error(), nil)
 		return
 	}
 	items, err := h.svc.List(r.Context(), au.TenantID, filter)
@@ -66,13 +66,23 @@ func validateAuditFilter(filter audit.ListFilter) error {
 			return ErrValidation
 		}
 	}
-	for _, raw := range []string{filter.From, filter.To} {
+	var from, to time.Time
+	for i, raw := range []string{filter.From, filter.To} {
 		if raw == "" {
 			continue
 		}
-		if _, err := time.Parse(time.RFC3339, raw); err != nil {
+		parsed, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
 			return ErrValidation
 		}
+		if i == 0 {
+			from = parsed
+		} else {
+			to = parsed
+		}
+	}
+	if filter.From != "" && filter.To != "" && from.After(to) {
+		return ErrValidation
 	}
 	return nil
 }

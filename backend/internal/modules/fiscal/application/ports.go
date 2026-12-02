@@ -119,7 +119,7 @@ type FiscalRepository interface {
 	ExistsInvoiceForSale(ctx context.Context, tx db.DBTX, tenantID string, saleID string) (bool, error)
 	CreateInvoiceWithXML(ctx context.Context, tx db.DBTX, tenantID string, saleID, companyID string, createdByUserID *string, fileName string, content []byte, sha256 string) (invoiceID, xmlID string, err error)
 	ListXML(ctx context.Context, tenantID string, limit, offset int) ([]fisc.XMLFile, int, error)
-	GetXMLContent(ctx context.Context, tenantID string, id string) (fileName string, content []byte, err error)
+	GetXMLContent(ctx context.Context, tx db.DBTX, tenantID string, id string) (fileName string, content []byte, sha256 string, err error)
 	GetNFCeReadiness(ctx context.Context, tenantID string) (fisc.NFCeReadiness, error)
 	LockNFCeTenantForUpdate(ctx context.Context, tx db.DBTX, tenantID string) error
 	HasOpenNFCeWork(ctx context.Context, tx db.DBTX, tenantID string) (bool, error)

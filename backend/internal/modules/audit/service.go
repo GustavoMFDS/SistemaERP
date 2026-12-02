@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/example/sistemaemgo/internal/httpapi/middleware"
+	"github.com/example/sistemaemgo/internal/modules/common"
 	"github.com/example/sistemaemgo/internal/platform/db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,12 +77,44 @@ func (s *Service) Record(ctx context.Context, ev Event) {
 	}
 }
 
+// RequireActiveActorTx checks a human business actor before a mutation and
+// holds shared row locks until the caller commits or rolls back. Concurrent
+// revocation or removal therefore cannot invalidate the checked membership
+// between this guard and the business write. Historical audit attribution
+// remains a separate contract in RecordTx.
+func RequireActiveActorTx(ctx context.Context, tx db.DBTX, tenantID, actorUserID string) error {
+	if tenantID == "" || actorUserID == "" {
+		return common.ErrForbidden
+	}
+	var member int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id
+		WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active
+		FOR SHARE OF ut, u`, tenantID, actorUserID).Scan(&member)
+	if err == pgx.ErrNoRows {
+		return common.ErrForbidden
+	}
+	return err
+}
+
 // RecordTx persists a critical audit event using the caller's transaction.
 // Returning the database error lets the business operation roll back rather
 // than commit without its required audit evidence.
 func (s *Service) RecordTx(ctx context.Context, tx db.DBTX, ev Event) error {
 	if s == nil || tx == nil {
 		return nil
+	}
+	// A tenant-scoped business mutation cannot attribute its required audit
+	// event to an unrelated user. Preserve system events without an actor and
+	// historical (inactive) memberships; active authorization is a separate
+	// service/route responsibility. This is not a database-wide constraint.
+	if ev.TenantID != "" && ev.ActorUserID != "" {
+		var member bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants WHERE tenant_id=$1 AND user_id=$2)", ev.TenantID, ev.ActorUserID).Scan(&member); err != nil {
+			return err
+		}
+		if !member {
+			return common.ErrForbidden
+		}
 	}
 	return recordWithExecutor(ctx, tx, ev)
 }

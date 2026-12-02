@@ -289,7 +289,9 @@ Provisionar PostgreSQL e backend Redis/Garnet com TLS e ACL, segredo por DPAPI/C
 
 ## Execução técnica offline do PostgreSQL e Garnet (nova etapa, sem liberação comercial)
 
-Depois de preparar os arquivos restritos acima, o pacote passa a incluir `tools/install-esterium-local-dependencies.ps1`. Seu modo padrão é **somente leitura**: verifica procedência dos pacotes EDB/Garnet e do gerenciador Windows NSSM, caminhos novos, ACL, portas e conteúdo exato do arquivo de opções PostgreSQL. `-Apply` administrativo exige **script e verificador assinados por editor independente aprovado**, executa o PostgreSQL 16 em modo silencioso, confere cluster/serviço/escuta local e registra Garnet como serviço NetworkService com **inicialização manual, ainda parado**. Se houver erro, mantém qualquer banco para análise e tenta desfazer apenas o serviço Garnet criado pela própria execução.
+Depois de preparar os arquivos restritos acima, o pacote passa a incluir `tools/install-esterium-local-dependencies.ps1`. Seu modo padrão é **somente leitura**: verifica procedência dos pacotes EDB/Garnet e do wrapper Windows WinSW 2.12.0, caminhos novos, ACL, portas e conteúdo exato do arquivo de opções PostgreSQL. `-Apply` administrativo exige **script e verificador assinados por editor independente aprovado**, executa o PostgreSQL 16 em modo silencioso, confere cluster/serviço/escuta local e registra Garnet via WinSW como serviço NetworkService **desabilitado e parado**. Se houver erro, mantém qualquer banco para análise e tenta desfazer apenas o serviço Garnet criado pela própria execução.
+
+O serviço Garnet invoca `dotnet.exe` e `GarnetServer.dll` do runtime privado incluído e validado por hash. O processo de serviço usa launcher PowerShell para selecionar esse runtime quando há outra versão global instalada. O pacote também precisa conter `GarnetServer.runtimeconfig.json` e `GarnetServer.deps.json` ao lado da assembly. WinSW descobre configuração XML pelo nome base: `EsteriumGarnet.exe` fica ao lado de `EsteriumGarnet.xml`; logs ficam em `ProgramData\Esterium\GarnetLogs`, com escrita limitada a NetworkService, Administradores e SYSTEM.
 
 **Não é um instalador de um clique concluído:** certificados PostgreSQL, SQL/banco, configurações TLS/SCRAM, usuário de aplicação, migrações e smoke com binários externos reais ainda precisam ser automatizados/validados antes de operar. O teste do CI é sintético; ver o procedimento completo em `docs/esterium-local-unattended-dependencies.md` (repositório de origem).
 
@@ -313,3 +315,23 @@ aprovação da CI do pacote **não comprova confiança HTTPS nos computadores da
 loja**. Não habilite vendas antes de registrar resultados de ambos os
 terminais, backup restaurado em outro computador e os demais gates de
 aceitação do checklist #151.
+
+## Manutenção da fonte de diagnóstico em atualizações existentes
+
+A atualização somente de arquivos não cria fontes de eventos no Registro.
+Para candidatos que incluem o diagnóstico persistente, o novo pacote inclui
+opcionalmente `tools/provision-esterium-startup-event-source.ps1`.
+O responsável deve validar a assinatura do lançador antes de executá-lo,
+obter o hash do manifesto e o thumbprint por canal independente e realizar
+o plano elevado com o serviço EsteriumERP parado, sem alterar a identidade
+LocalService ou a configuração do SCM.
+
+O plano não escreve no Registro. A execução exige explicitamente
+`-Apply -ConfirmEventSource` e só cria a fonte fixa EsteriumERPStartup
+no log Application quando ausente. Fontes válidas são preservadas;
+conflitos de recurso, log ou tipo devem ser investigados, não sobrescritos.
+Em falha parcial, preserve o Registro e o histórico e interrompa a atualização.
+Não remova a fonte durante rollback de arquivos; não apague registros.
+A ferramenta não inicia nem para serviços, não troca binários e não modifica
+certificados ou banco. Antes do aceite de atualização, verificar a emissão
+real sob a identidade do serviço. A existência da fonte não prova emissão.

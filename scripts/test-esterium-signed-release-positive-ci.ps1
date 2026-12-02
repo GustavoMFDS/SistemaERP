@@ -16,6 +16,18 @@ try {
     [IO.Directory]::CreateDirectory($toolsDir) | Out-Null
     [IO.Directory]::CreateDirectory((Join-Path $bundle 'web')) | Out-Null
     [IO.Directory]::CreateDirectory((Join-Path $bundle 'migrations')) | Out-Null
+    $runtimeFiles=@(
+        'tools/dotnet/dotnet.exe',
+        'tools/dotnet/LICENSE.txt',
+        'tools/dotnet/ThirdPartyNotices.txt',
+        'tools/dotnet/host/fxr/10.0.14/hostfxr.dll',
+        'tools/dotnet/shared/Microsoft.NETCore.App/10.0.14/System.Private.CoreLib.dll'
+    )
+    foreach ($relative in $runtimeFiles) {
+        $runtimeFile=Join-Path $bundle ($relative.Replace('/', [IO.Path]::DirectorySeparatorChar))
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $runtimeFile)) | Out-Null
+        [IO.File]::WriteAllText($runtimeFile,'Synthetic runtime placeholder; never executed.')
+    }
     [IO.File]::WriteAllText((Join-Path $bundle 'web\index.html'),'<html>synthetic signed fixture</html>')
     [IO.File]::WriteAllText((Join-Path $bundle 'README_LOCAL.md'),'Synthetic disposable CI-only release.')
     [IO.File]::WriteAllText((Join-Path $bundle 'migrations\0001_fixture.up.sql'),'-- synthetic only')
@@ -29,6 +41,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not build synthetic Windows server fixture.' }
     Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-migrate.exe')
     Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-pg-tls-certgen.exe')
+    Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-lan-tls-preflight.exe')
+    Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-bootstrap-admin.exe')
+    Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-provision-homologation.exe')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage-esterium-postgres-backup-role.sql') -Destination (Join-Path $toolsDir 'stage-esterium-postgres-backup-role.sql')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../backend/seed/seed.prod.sql') -Destination (Join-Path $toolsDir 'seed.prod.sql')
     # Match the manifest's exhaustive curator, but never copy package secrets.
     $required=@(
         'register-esterium-windows-service.ps1',
@@ -39,9 +56,14 @@ try {
         'check-esterium-backup-integrity.ps1',
         'run-esterium-scheduled-backup.ps1',
         'register-esterium-backup-task.ps1',
+        'check-esterium-lan-rotation-baseline.ps1',
+        'rotate-esterium-lan-https.ps1',
+        'plan-esterium-backup-config.ps1',
+        'provision-esterium-backup-config.ps1',
         'check-esterium-windows-host.ps1',
         'unregister-esterium-windows-service.ps1',
         'check-esterium-local-dependencies.ps1',
+        'check-esterium-installed-dependencies.ps1',
         'check-esterium-lan-terminal.ps1',
         'plan-esterium-windows-upgrade.ps1',
         'plan-esterium-local-setup.ps1',
@@ -62,9 +84,14 @@ try {
         'bootstrap-esterium-local-schema.ps1',
         'stage-esterium-approved-windows-release.ps1',
         'probe-esterium-local-first-run.ps1',
+        'activate-esterium-local-first-install.ps1',
+        'repair-esterium-local-install.ps1',
+        'uninstall-esterium-local-app.ps1',
         'finish-esterium-local-first-install.ps1',
         'install-esterium-local-complete.ps1',
-        'apply-esterium-initial-schema.ps1'
+        'apply-esterium-initial-schema.ps1',
+        'bootstrap-esterium-first-admin.ps1',
+        'provision-esterium-homologation-fixture.ps1'
     )
     foreach ($tool in $required) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $tool) -Destination (Join-Path $toolsDir $tool)
@@ -112,7 +139,7 @@ try {
     # reject this fixture. Only approved publisher certificates may pass it.
     Write-Output 'STEP: ephemeral self-signed identity ready; system trust remains unchanged.'
     Write-Output 'STEP: signing disposable executables and all packaged scripts.'
-    $signTargets=@($server,(Join-Path $toolsDir 'esterium-migrate.exe'),(Join-Path $toolsDir 'esterium-pg-tls-certgen.exe'))
+    $signTargets=@($server,(Join-Path $toolsDir 'esterium-migrate.exe'),(Join-Path $toolsDir 'esterium-pg-tls-certgen.exe'),(Join-Path $toolsDir 'esterium-lan-tls-preflight.exe'),(Join-Path $toolsDir 'esterium-bootstrap-admin.exe'),(Join-Path $toolsDir 'esterium-provision-homologation.exe'))
     $signTargets+=@(Get-ChildItem -LiteralPath $toolsDir -File -Filter '*.ps1' | ForEach-Object { $_.FullName })
     foreach ($path in $signTargets) {
         Write-Output ('STEP: signing synthetic file ' + [IO.Path]::GetFileName($path))
@@ -139,10 +166,10 @@ try {
     $vendors=Join-Path $root 'vendor-plan-only'
     [IO.Directory]::CreateDirectory($vendors) | Out-Null
     $pg=Join-Path $vendors 'postgresql-16-plan-only.exe'
-    $wrapper=Join-Path $vendors 'nssm-plan-only.exe'
+    $wrapper=Join-Path $vendors 'winsw-plan-only.exe'
     $garnet=Join-Path $vendors 'garnet-plan-only.zip'
     [IO.File]::WriteAllText($pg,'CI inert EDB fixture NEVER RUN')
-    [IO.File]::WriteAllText($wrapper,'CI inert NSSM fixture NEVER RUN')
+    [IO.File]::WriteAllText($wrapper,'CI inert WinSW fixture NEVER RUN')
     $zipSource=Join-Path $vendors 'src'
     [IO.Directory]::CreateDirectory($zipSource) | Out-Null
     [IO.File]::WriteAllText((Join-Path $zipSource 'GarnetServer.exe'),'CI inert Garnet fixture NEVER RUN')
@@ -176,6 +203,26 @@ try {
             (Get-Service -Name 'EsteriumGarnet' -ErrorAction SilentlyContinue)) {
             throw 'Synthetic signed first-install PLAN changed a Windows installation.'
         }
+        # A synthetic PLAN is never eligible for commercial approval.
+        $planArgs.VerifyApprovedRelease=$true
+        $refusal=''
+        try { & $runOne @planArgs | Out-Null }
+        catch { $refusal=$_.Exception.Message }
+        if ($refusal -notmatch 'Plano sintetico restrito a CI Windows descartavel') {
+            throw 'Synthetic PLAN could request approved release verification.'
+        }
+        # Outside fixture mode, an explicitly wrong publisher must fail before PLAN delegates.
+        $planArgs.SyntheticPlanCIFixture=$false
+        $planArgs.TrustedPublisherThumbprint='0'*40
+        $refusal=''
+        try { & $runOne @planArgs | Out-Null }
+        catch { $refusal=$_.Exception.Message }
+        if ($refusal -notmatch 'sem assinatura do editor aprovado') {
+            throw 'Approved read-only PLAN accepted a wrong publisher.'
+        }
+        $planArgs.TrustedPublisherThumbprint=$certThumb
+        $planArgs.SyntheticPlanCIFixture=$true
+        $planArgs.VerifyApprovedRelease=$false
         $planArgs.Apply=$true
         $refusal=''
         try { & $runOne @planArgs | Out-Null }
@@ -238,6 +285,26 @@ try {
     catch { $wrongSigner=$_.Exception.Message -match 'lacks approved Authenticode signature' }
     if (-not $wrongSigner) { throw 'Signing gate accepted an unapproved publisher identity.' }
     $checks.ExpectedPublisherThumbprint=$certThumb
+    # A freshly rehashed bundle without the runtime must still fail the signed-release gate.
+    $runtimeRoot=Join-Path $toolsDir 'dotnet'
+    Remove-Item -LiteralPath $runtimeRoot -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $bundle 'bundle-manifest.json') -Force
+    & $writer -BundleDir $bundle | Out-Null
+    $checks.ExpectedManifestSHA256=(Get-FileHash -LiteralPath (Join-Path $bundle 'bundle-manifest.json') -Algorithm SHA256).Hash
+    $missingRuntimeRefusal=''
+    try { & $gate @checks | Out-Null }
+    catch { $missingRuntimeRefusal=$_.Exception.Message }
+    if ($missingRuntimeRefusal -notmatch 'pinned .NET runtime is incomplete') {
+        throw 'Signed-release gate accepted a rehashed bundle without its pinned .NET runtime.'
+    }
+    foreach ($relative in $runtimeFiles) {
+        $runtimeFile=Join-Path $bundle ($relative.Replace('/', '\\'))
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $runtimeFile)) | Out-Null
+        [IO.File]::WriteAllText($runtimeFile,'Synthetic runtime placeholder; never executed.')
+    }
+    Remove-Item -LiteralPath (Join-Path $bundle 'bundle-manifest.json') -Force
+    & $writer -BundleDir $bundle | Out-Null
+    Write-Output 'PASS: signed-release gate rejects a rehashed bundle without the pinned .NET runtime.'
     $modified=Join-Path $toolsDir 'install-esterium-local.ps1'
     $priorStatus=Get-AuthenticodeSignature -LiteralPath $modified
     if ($null -eq $priorStatus.SignerCertificate -or

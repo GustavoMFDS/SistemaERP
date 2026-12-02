@@ -15,6 +15,8 @@ param(
     [switch]$ConfirmRollback,
     [string]$ApprovedManifestSHA256 = '',
     [string]$TrustedPublisherThumbprint = '',
+    [string]$ApprovedInstalledManifestSHA256='',
+    [string]$SyntheticReceiptDir='',
     [switch]$UnsignedDisposableCIFixture
 )
 $ErrorActionPreference = 'Stop'
@@ -81,7 +83,11 @@ $updaterArgs = @{
 }
 if ($UnsignedDisposableCIFixture) {
     $updaterArgs.UnsignedDisposableCIFixture = $true
-}
+    if ($SyntheticReceiptDir) {
+        $updaterArgs.SyntheticReceiptDir=$SyntheticReceiptDir
+        $updaterArgs.ApprovedInstalledManifestSHA256=$ApprovedInstalledManifestSHA256
+    }
+} elseif ($SyntheticReceiptDir) { throw 'Synthetic receipt location forbidden outside hosted fixtures.' }
 if ($ApprovedManifestSHA256) {
     $updaterArgs.ApprovedManifestSHA256 = $ApprovedManifestSHA256
 }

@@ -94,6 +94,10 @@ func (h *SalesHandler) CreateAndFinalize(w http.ResponseWriter, r *http.Request)
 	}
 
 	saleID, total, created, err := h.svc.CreateAndFinalize(r.Context(), au.TenantID, au.UserID, idemKey, req)
+	if err == common.ErrPriceChanged {
+		writeError(w, r, http.StatusConflict, "price_changed", "preco do produto mudou; confira o pagamento antes de qualquer ajuste", nil)
+		return
+	}
 	if err != nil {
 		status := http.StatusBadRequest
 		switch err {

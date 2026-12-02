@@ -52,8 +52,11 @@ test('Fiscal: vendas sem autorização aparecem e filtro nunca confunde XML com 
       },
     })
     if (url.pathname === '/api/v1/auth/refresh') return reply({ access_token: token })
+    if (url.pathname === '/api/v1/auth/tenants') return reply({
+      items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID,
+    })
     if (url.pathname === '/api/v1/auth/me') return reply({
-      id: userID, name: 'Responsável Fiscal', email: 'fiscal@teste.local',
+      id: userID, tenant_id: tenantID, name: 'Responsável Fiscal', email: 'fiscal@teste.local',
       permissions: ['invoice:read', 'invoice:generate', 'sale:read', 'product:read'],
     })
     if (url.pathname === '/api/v1/fiscal/obligations/' + sale1 + '/preparation') {

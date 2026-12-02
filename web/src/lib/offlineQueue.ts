@@ -1,12 +1,13 @@
-import { APIError, apiJson, errorMessage } from './api'
+import { APIError, apiJson, captureSessionGuard, errorMessage } from './api'
 import { scopedStorageKey } from './auth'
 
 type QueueState = 'pending' | 'attention'
-export type AttentionReason = 'expired' | 'request_rejected' | 'legacy_migration'
+export type AttentionReason = 'expired' | 'request_rejected' | 'legacy_migration' | 'retention_expired' | 'retention_unknown' | 'price_changed'
 
 export type QueuedRequest = {
   id: string
   createdAt: number
+  intentCreatedAt?: number
   method: string
   path: string
   body?: unknown
@@ -25,10 +26,39 @@ export type QueueSummary = {
 
 const LEGACY_QUEUE_KEY = 'sistemaemgo:offlineQueue:v1'
 const QUEUE_NAMESPACE = 'sistemaemgo:offlineQueue:v2'
+const OFFLINE_QUEUE_LOCK = 'sistemaemgo:offline-queue:v1'
 const QUEUE_TTL_MS = 24 * 60 * 60 * 1000
+// The backend retains idempotency keys for 30 days. Leave a two-day margin.
+const SAFE_REPLAY_MS = 28 * 24 * 60 * 60 * 1000
 
 function queueKey(): string | null {
   return scopedStorageKey(QUEUE_NAMESPACE)
+}
+
+// Serialize queue changes and session transitions across tabs. Company switch
+// requires Web Locks; ordinary queue use keeps the same-tab fallback.
+export async function withOfflineQueueLock<T>(work: () => T | Promise<T>, requireWebLocks = false): Promise<T> {
+  if (!navigator.locks) {
+    if (requireWebLocks) throw new Error('Este navegador não permite sincronizar a fila entre abas; atualize o navegador antes de trocar de empresa.')
+    return await work()
+  }
+  return navigator.locks.request(OFFLINE_QUEUE_LOCK, async () => await work())
+}
+
+export async function withIdleOfflineQueueLock<T>(work: () => Promise<T>): Promise<T> {
+  if (!navigator.locks) throw new Error('Este navegador não permite sincronizar a fila entre abas; atualize o navegador antes de trocar de empresa.')
+  return navigator.locks.request(OFFLINE_QUEUE_LOCK, { ifAvailable: true }, (lock) => {
+    if (!lock) throw new Error('A troca está bloqueada: há uma operação da fila em andamento. Aguarde a conclusão e tente novamente.')
+    return work()
+  })
+}
+
+function withQueueMutation<T>(work: (assertSession: () => void) => T | Promise<T>): Promise<T> {
+  const assertSession = captureSessionGuard()
+  return withOfflineQueueLock(() => {
+    assertSession()
+    return work(assertSession)
+  })
 }
 
 function safeJsonParse<T>(raw: string | null): T | null {
@@ -40,28 +70,75 @@ function safeJsonParse<T>(raw: string | null): T | null {
   }
 }
 
-function isValidQueueItem(x: QueuedRequest): boolean {
+function isValidQueueItem(x: unknown): x is QueuedRequest {
+  if (!x || typeof x !== 'object') return false
+  const item = x as Partial<QueuedRequest>
   return Boolean(
-    x &&
-      typeof x.id === 'string' &&
-      typeof x.createdAt === 'number' &&
-      typeof x.method === 'string' &&
-      typeof x.path === 'string',
+      typeof item.id === 'string' &&
+      typeof item.createdAt === 'number' &&
+      typeof item.method === 'string' &&
+      typeof item.path === 'string',
   )
 }
 
-function readLegacyQueue(): QueuedRequest[] {
-  const parsed = safeJsonParse<QueuedRequest[]>(localStorage.getItem(LEGACY_QUEUE_KEY))
-  if (!parsed || !Array.isArray(parsed)) return []
-  return parsed.filter(isValidQueueItem)
+function readLegacyQueueData(): unknown[] {
+  const raw = localStorage.getItem(LEGACY_QUEUE_KEY)
+  if (raw === null || raw.trim() === '') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed : [parsed]
+  } catch {
+    return [raw]
+  }
 }
 
-function loadQueue(): QueuedRequest[] {
+function unreadableQueueCount(): number {
+  const key = queueKey()
+  if (!key) return 0
+  const raw = localStorage.getItem(key)
+  if (raw === null || raw.trim() === '') return 0
+  const parsed = safeJsonParse<unknown>(raw)
+  if (!Array.isArray(parsed)) return 1
+  return parsed.filter((item) => !isValidQueueItem(item)).length
+}
+
+function retentionBlock(item: QueuedRequest, now: number): AttentionReason | null {
+  if (item.attentionReason === 'retention_unknown') return 'retention_unknown'
+  if (item.attentionReason === 'retention_expired') return 'retention_expired'
+  const original = item.intentCreatedAt
+  if (typeof original !== 'number' || !Number.isFinite(original) || original <= 0 ||
+      !Number.isFinite(item.createdAt) || item.createdAt <= 0 || original > now || item.createdAt > now) {
+    return 'retention_unknown'
+  }
+  // The earlier timestamp is authoritative if legacy data is inconsistent.
+  return now - Math.min(original, item.createdAt) >= SAFE_REPLAY_MS ? 'retention_expired' : null
+}
+
+function applyRetentionBlock(item: QueuedRequest, reason: AttentionReason): void {
+  item.state = 'attention'
+  item.attentionReason = reason
+  item.lastError = reason === 'retention_unknown'
+    ? 'A idade original da venda não é confiável. Confira no servidor; não reenvie nem vincule a outro caixa.'
+    : 'Venda fora do prazo seguro de reenvio (28 dias). Confira no servidor antes de descartar ou ajustar manualmente.'
+}
+
+function loadQueue(persistChanges = true): QueuedRequest[] {
   const key = queueKey()
   if (!key) return []
 
   const parsed = safeJsonParse<QueuedRequest[]>(localStorage.getItem(key))
-  if (!parsed || !Array.isArray(parsed)) return []
+  const raw = localStorage.getItem(key)
+  if (!parsed || !Array.isArray(parsed)) {
+    if (persistChanges && raw !== null && raw.trim() !== '') {
+      throw new Error('A fila contém dados que não podem ser lidos. A troca de empresa foi bloqueada para preservar esses registros.')
+    }
+    return []
+  }
+
+  const unreadable = parsed.some((item) => !isValidQueueItem(item))
+  if (unreadable && persistChanges) {
+    throw new Error('A fila contém dados que não podem ser lidos. A troca de empresa foi bloqueada para preservar esses registros.')
+  }
 
   const now = Date.now()
   let changed = false
@@ -76,6 +153,21 @@ function loadQueue(): QueuedRequest[] {
       item.state = 'pending'
       changed = true
     }
+    if (item.intentCreatedAt === undefined && item.lastAttemptAt === undefined &&
+        item.attentionReason !== 'retention_unknown') {
+      item.intentCreatedAt = item.createdAt
+      changed = true
+    }
+    // Older clients reset createdAt on retries. An attempt without an original
+    // timestamp is ambiguous: preserve evidence but refuse any replay.
+    const blocked = retentionBlock(item, now)
+    if (blocked) {
+      if (item.state !== 'attention' || item.attentionReason !== blocked) {
+        applyRetentionBlock(item, blocked)
+        changed = true
+      }
+      continue
+    }
     if (item.state === 'pending' && now - item.createdAt > QUEUE_TTL_MS) {
       item.state = 'attention'
       item.attentionReason = 'expired'
@@ -84,34 +176,34 @@ function loadQueue(): QueuedRequest[] {
     }
   }
 
-  if (changed) saveQueue(valid)
+  if (changed && persistChanges) saveQueue(valid)
   return valid
 }
 
 function saveQueue(queue: QueuedRequest[]): void {
   const key = queueKey()
-  if (!key) return
+  if (!key) throw new Error('authenticated tenant/user scope is required')
   localStorage.setItem(key, JSON.stringify(queue))
 }
 
 export function getQueueItems(): QueuedRequest[] {
-  return loadQueue()
+  return loadQueue(false)
     .slice()
     .sort((a, b) => a.createdAt - b.createdAt)
 }
 
 export function getQueueSummary(): QueueSummary {
-  const queue = loadQueue()
+  const queue = loadQueue(false)
   const pending = queue.filter((item) => item.state !== 'attention').length
-  const attention = queue.filter((item) => item.state === 'attention').length
-  return { pending, attention, total: queue.length }
+  const attention = queue.filter((item) => item.state === 'attention').length + unreadableQueueCount()
+  return { pending, attention, total: queue.length + unreadableQueueCount() }
 }
 
 export function getQueueSummaryForCashSession(cashSessionId: string): QueueSummary {
   const normalized = cashSessionId.trim()
   if (!normalized) return { pending: 0, attention: 0, total: 0 }
 
-  const queue = loadQueue().filter((item) => {
+  const queue = loadQueue(false).filter((item) => {
     if (!item.path.includes('/api/v1/sales') || !item.body || typeof item.body !== 'object') {
       return false
     }
@@ -119,8 +211,8 @@ export function getQueueSummaryForCashSession(cashSessionId: string): QueueSumma
     return body.cash_session_id === normalized
   })
   const pending = queue.filter((item) => item.state !== 'attention').length
-  const attention = queue.filter((item) => item.state === 'attention').length
-  return { pending, attention, total: queue.length }
+  const attention = queue.filter((item) => item.state === 'attention').length + unreadableQueueCount()
+  return { pending, attention, total: queue.length + unreadableQueueCount() }
 }
 
 export function getQueueCount(): number {
@@ -128,16 +220,20 @@ export function getQueueCount(): number {
 }
 
 export function getLegacyQueueCount(): number {
-  return readLegacyQueue().length
+  return readLegacyQueueData().length
 }
 
-export function claimLegacyQueue(): number {
+export function claimLegacyQueue(): Promise<number> {
+  return withQueueMutation(claimLegacyQueueLocked)
+}
+
+function claimLegacyQueueLocked(): number {
   const key = queueKey()
   if (!key) throw new Error('authenticated tenant/user scope is required')
 
-  const legacy = readLegacyQueue()
+  const legacyData = readLegacyQueueData()
+  const legacy = legacyData.filter(isValidQueueItem)
   if (legacy.length === 0) {
-    localStorage.removeItem(LEGACY_QUEUE_KEY)
     return 0
   }
 
@@ -150,6 +246,8 @@ export function claimLegacyQueue(): number {
     current.push({
       id: crypto.randomUUID(),
       createdAt: old.createdAt,
+      intentCreatedAt: old.intentCreatedAt ?? (old.lastAttemptAt === undefined ? old.createdAt : undefined),
+      lastAttemptAt: old.lastAttemptAt,
       method: old.method,
       path: old.path,
       body: sanitizeQueuedBody(old.path, old.body),
@@ -162,15 +260,25 @@ export function claimLegacyQueue(): number {
   }
 
   saveQueue(current)
-  localStorage.removeItem(LEGACY_QUEUE_KEY)
+  const unreadable = legacyData.filter((item) => !isValidQueueItem(item))
+  if (unreadable.length === 0) localStorage.removeItem(LEGACY_QUEUE_KEY)
+  else localStorage.setItem(LEGACY_QUEUE_KEY, JSON.stringify(unreadable))
   return legacy.length
 }
 
-export function discardLegacyQueue(): void {
+export function discardLegacyQueue(): Promise<void> {
+  return withQueueMutation(discardLegacyQueueLocked)
+}
+
+function discardLegacyQueueLocked(): void {
   localStorage.removeItem(LEGACY_QUEUE_KEY)
 }
 
-export function enqueueRequest(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'state'>): string {
+export function enqueueRequest(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'intentCreatedAt' | 'state'>): Promise<string> {
+  return withQueueMutation(() => enqueueRequestLocked(req))
+}
+
+function enqueueRequestLocked(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'intentCreatedAt' | 'state'>): string {
   const key = queueKey()
   if (!key) throw new Error('authenticated tenant/user scope is required')
 
@@ -179,9 +287,11 @@ export function enqueueRequest(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'st
   if (req.path.includes('/api/v1/sales') && !headers['Idempotency-Key']) {
     headers['Idempotency-Key'] = id
   }
+  const createdAt = Date.now()
   const next: QueuedRequest = {
     id,
-    createdAt: Date.now(),
+    createdAt,
+    intentCreatedAt: createdAt,
     method: req.method,
     path: req.path,
     body: sanitizeQueuedBody(req.path, req.body),
@@ -194,10 +304,23 @@ export function enqueueRequest(req: Omit<QueuedRequest, 'id' | 'createdAt' | 'st
   return id
 }
 
-export function retryQueueItem(id: string): boolean {
+export function isPriceChanged(error: unknown): boolean {
+  if (!(error instanceof APIError) || error.status !== 409 || !error.bodyText) return false
+  try {
+    return JSON.parse(error.bodyText)?.code === 'price_changed'
+  } catch {
+    return false
+  }
+}
+
+export function retryQueueItem(id: string): Promise<boolean> {
+  return withQueueMutation(() => retryQueueItemLocked(id))
+}
+
+function retryQueueItemLocked(id: string): boolean {
   const queue = loadQueue()
   const item = queue.find((candidate) => candidate.id === id)
-  if (!item || item.state !== 'attention') return false
+  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || retentionBlock(item, Date.now())) return false
 
   item.state = 'pending'
   item.createdAt = Date.now()
@@ -208,7 +331,11 @@ export function retryQueueItem(id: string): boolean {
   return true
 }
 
-export function discardQueueItem(id: string): boolean {
+export function discardQueueItem(id: string): Promise<boolean> {
+  return withQueueMutation(() => discardQueueItemLocked(id))
+}
+
+function discardQueueItemLocked(id: string): boolean {
   const queue = loadQueue()
   const next = queue.filter((item) => item.id !== id)
   if (next.length === queue.length) return false
@@ -220,10 +347,19 @@ export function markQueueItemAttention(
   id: string,
   reason: AttentionReason,
   message: string,
+): Promise<boolean> {
+  return withQueueMutation(() => markQueueItemAttentionLocked(id, reason, message))
+}
+
+function markQueueItemAttentionLocked(
+  id: string,
+  reason: AttentionReason,
+  message: string,
 ): boolean {
   const queue = loadQueue()
   const item = queue.find((candidate) => candidate.id === id)
   if (!item) return false
+  if (retentionBlock(item, Date.now())) return false
   item.state = 'attention'
   item.attentionReason = reason
   item.lastError = message
@@ -232,13 +368,17 @@ export function markQueueItemAttention(
   return true
 }
 
-export function rebindQueueItemToCashSession(id: string, cashSessionId: string): boolean {
+export function rebindQueueItemToCashSession(id: string, cashSessionId: string): Promise<boolean> {
+  return withQueueMutation(() => rebindQueueItemToCashSessionLocked(id, cashSessionId))
+}
+
+function rebindQueueItemToCashSessionLocked(id: string, cashSessionId: string): boolean {
   const normalizedCashSessionId = cashSessionId.trim()
   if (!normalizedCashSessionId) return false
 
   const queue = loadQueue()
   const item = queue.find((candidate) => candidate.id === id)
-  if (!item || item.state !== 'attention' || !item.path.includes('/api/v1/sales')) return false
+  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || !item.path.includes('/api/v1/sales') || retentionBlock(item, Date.now())) return false
   if (!item.body || typeof item.body !== 'object') return false
 
   const body = item.body as Record<string, unknown>
@@ -301,6 +441,18 @@ export type FlushResult =
   | { ok: false; processed: number; remaining: number; attention: number; error: string }
 
 export async function flushQueue(): Promise<FlushResult> {
+  try {
+    return await withQueueMutation(flushQueueLocked)
+  } catch (error: unknown) {
+    const summary = getQueueSummary()
+    return {
+      ok: false, processed: 0, remaining: summary.total, attention: summary.attention,
+      error: errorMessage(error),
+    }
+  }
+}
+
+async function flushQueueLocked(assertSession: () => void): Promise<FlushResult> {
   if (!navigator.onLine) {
     const summary = getQueueSummary()
     return { ok: true, processed: 0, remaining: summary.total, attention: summary.attention }
@@ -309,8 +461,12 @@ export async function flushQueue(): Promise<FlushResult> {
   const queue = loadQueue().sort((a, b) => a.createdAt - b.createdAt)
   let processed = 0
 
-  for (const item of queue) {
-    if (item.state === 'attention') continue
+  for (const queued of queue) {
+    // Reload before every network send: the previous request may have taken
+    // us past the absolute deadline, or an operator may have discarded it.
+    assertSession()
+    const item = loadQueue().find((candidate) => candidate.id === queued.id)
+    if (!item || item.state === 'attention' || retentionBlock(item, Date.now())) continue
 
     try {
       await apiJson(item.path, {
@@ -319,17 +475,19 @@ export async function flushQueue(): Promise<FlushResult> {
         headers: item.headers,
       })
 
+      assertSession()
       const current = loadQueue().filter((x) => x.id !== item.id)
       saveQueue(current)
       processed += 1
     } catch (e: unknown) {
+      assertSession()
       const msg = errorMessage(e)
       if (isPermanentQueueError(e)) {
         const current = loadQueue()
         const failed = current.find((x) => x.id === item.id)
-        if (failed) {
+        if (failed && !retentionBlock(failed, Date.now())) {
           failed.state = 'attention'
-          failed.attentionReason = 'request_rejected'
+          failed.attentionReason = isPriceChanged(e) ? 'price_changed' : 'request_rejected'
           failed.lastError = msg
           failed.lastAttemptAt = Date.now()
           saveQueue(current)

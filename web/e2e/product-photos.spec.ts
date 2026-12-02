@@ -28,8 +28,11 @@ test('catálogo: foto opcional, miniatura e exclusão sem afetar estoque', async
     if (path === '/api/v1/auth/login' && method === 'POST') {
       return reply({ token: { access_token: token }, user: { id: userID, email: 'teste@loja.local', name: 'Loja Teste', roles: ['admin'] } })
     }
+    if (path === '/api/v1/auth/tenants') return reply({
+      items: [{ id: tenantID, legal_name: 'Loja de teste' }], current_tenant_id: tenantID,
+    })
     if (path === '/api/v1/auth/me') {
-      return reply({ id: userID, email: 'teste@loja.local', name: 'Loja Teste',
+      return reply({ id: userID, tenant_id: tenantID, email: 'teste@loja.local', name: 'Loja Teste',
         roles: ['admin'], permissions: ['product:read', 'product:write', 'inventory:read'] })
     }
     if (path === '/api/v1/products' && method === 'GET') {
@@ -93,7 +96,13 @@ test('catálogo: foto opcional, miniatura e exclusão sem afetar estoque', async
   await expect(gallery.getByText('Foto principal')).toBeVisible()
   expect(attempts).toBe(1)
   await gallery.getByRole('textbox', { name: 'Cor ou modelo' }).fill('Azul')
+  const captionSaved = page.waitForResponse((response) => {
+    const request = response.request()
+    return request.method() === 'PATCH' &&
+      new URL(response.url()).pathname === '/api/v1/products/' + productId + '/images/' + imageId + '/caption'
+  })
   await gallery.getByRole('button', { name: 'Salvar nome' }).click()
+  expect((await captionSaved).status()).toBe(200)
   await expect(gallery.getByRole('textbox', { name: 'Cor ou modelo' })).toHaveValue('Azul')
   expect(photoCaption).toBe('Azul')
   await expect(page.getByRole('row', { name: /FOTO-001/ }).locator('img')).toHaveCount(1)

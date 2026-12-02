@@ -88,6 +88,7 @@ func TestProcurementRepo_TenantIsolation(t *testing.T) {
 		t.Fatalf("generate isolated supplier document: %v", err)
 	}
 	document := fmt.Sprintf("%014d", documentNumber.Int64())
+	namePrefix := "Fornecedor Integration " + document
 
 	createSupplier := func(tenantID, name string) string {
 		t.Helper()
@@ -108,8 +109,8 @@ func TestProcurementRepo_TenantIsolation(t *testing.T) {
 		return id
 	}
 
-	supplierA = createSupplier(tenantA, "Fornecedor Tenant A")
-	supplierB = createSupplier(tenantB, "Fornecedor Tenant B")
+	supplierA = createSupplier(tenantA, namePrefix+" A")
+	supplierB = createSupplier(tenantB, namePrefix+" B")
 
 	// The database must reject cross-tenant references even if a caller bypasses
 	// the application service and writes directly to the procurement tables.
@@ -126,11 +127,11 @@ func TestProcurementRepo_TenantIsolation(t *testing.T) {
 		t.Fatal("database unexpectedly accepted a cross-tenant supplier on accounts payable")
 	}
 
-	listA, totalA, err := repo.ListSuppliers(ctx, tenantA, "Fornecedor Tenant", 50, 0)
+	listA, totalA, err := repo.ListSuppliers(ctx, tenantA, namePrefix, 50, 0)
 	if err != nil {
 		t.Fatalf("list tenant A suppliers: %v", err)
 	}
-	listB, totalB, err := repo.ListSuppliers(ctx, tenantB, "Fornecedor Tenant", 50, 0)
+	listB, totalB, err := repo.ListSuppliers(ctx, tenantB, namePrefix, 50, 0)
 	if err != nil {
 		t.Fatalf("list tenant B suppliers: %v", err)
 	}

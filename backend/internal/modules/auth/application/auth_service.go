@@ -2,17 +2,19 @@ package application
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"errors"
 	"time"
 
 	"log/slog"
 
 	"github.com/example/sistemaemgo/internal/config"
+	authdomain "github.com/example/sistemaemgo/internal/modules/auth/domain"
 	"github.com/example/sistemaemgo/internal/modules/common"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
+
+var ErrIdentityUnavailable = errors.New("identity backend unavailable")
 
 // Use the same bcrypt cost when a login identifier has no user. A cheap
 // string comparison leaks account existence through response timing.
@@ -25,14 +27,14 @@ var unknownUserPasswordHash = func() []byte {
 }()
 
 type AuthService struct {
-	cfg     config.Config
-	users   UsersRepository
-	refresh RefreshTokenStore
-	logger  *slog.Logger
+	cfg      config.Config
+	users    UsersRepository
+	sessions SessionStore
+	logger   *slog.Logger
 }
 
-func NewAuthService(cfg config.Config, users UsersRepository, refresh RefreshTokenStore, logger *slog.Logger) *AuthService {
-	return &AuthService{cfg: cfg, users: users, refresh: refresh, logger: logger}
+func NewAuthService(cfg config.Config, users UsersRepository, sessions SessionStore, logger *slog.Logger) *AuthService {
+	return &AuthService{cfg: cfg, users: users, sessions: sessions, logger: logger}
 }
 
 func (s *AuthService) Login(ctx context.Context, email, password string) (TokenResponse, AuthUserInfo, error) {
@@ -40,6 +42,9 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (TokenR
 	if err != nil {
 		// Consume comparable bcrypt work for an unknown identifier.
 		_ = bcrypt.CompareHashAndPassword(unknownUserPasswordHash, []byte(password))
+		if !errors.Is(err, common.ErrNotFound) && !errors.Is(err, common.ErrInvalidCredentials) {
+			return TokenResponse{}, AuthUserInfo{}, ErrIdentityUnavailable
+		}
 		return TokenResponse{}, AuthUserInfo{}, common.ErrInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
@@ -52,103 +57,73 @@ func (s *AuthService) Login(ctx context.Context, email, password string) (TokenR
 
 	tenantID, err := s.users.GetDefaultTenantID(ctx, u.ID)
 	if err != nil {
-		return TokenResponse{}, AuthUserInfo{}, err
+		if errors.Is(err, common.ErrForbidden) {
+			return TokenResponse{}, AuthUserInfo{}, err
+		}
+		return TokenResponse{}, AuthUserInfo{}, ErrIdentityUnavailable
 	}
 	if tenantID == "" {
 		return TokenResponse{}, AuthUserInfo{}, common.ErrInvalidCredentials
 	}
 
-	roles, _ := s.users.ListUserRoles(ctx, u.ID, tenantID)
-	accessTok, accessExp, err := s.issueAccessToken(u.ID, tenantID, u.AuthVersion)
+	roles, err := s.users.ListUserRoles(ctx, u.ID, tenantID)
+	if err != nil {
+		return TokenResponse{}, AuthUserInfo{}, ErrIdentityUnavailable
+	}
+	resp, err := s.createSession(ctx, u.ID, tenantID, u.AuthVersion)
 	if err != nil {
 		return TokenResponse{}, AuthUserInfo{}, err
 	}
-	refreshTok, refreshExp, err := s.issueRefreshToken(ctx, u.ID, tenantID, u.AuthVersion)
-	if err != nil {
-		return TokenResponse{}, AuthUserInfo{}, err
-	}
-	return TokenResponse{
-			AccessToken:      accessTok,
-			RefreshToken:     refreshTok,
-			TokenType:        "Bearer",
-			ExpiresIn:        int64(time.Until(accessExp).Seconds()),
-			RefreshExpiresIn: int64(time.Until(refreshExp).Seconds()),
-		}, AuthUserInfo{
-			ID: u.ID, Email: u.Email, Name: u.Name, TenantID: tenantID, Roles: roles,
-		}, nil
-}
-
-func (s *AuthService) issueAccessToken(userID, tenantID string, version int64) (string, time.Time, error) {
-	now := time.Now()
-	exp := now.Add(s.cfg.AccessTokenTTL)
-	claims := Claims{RegisteredClaims: jwt.RegisteredClaims{
-		Issuer:    s.cfg.JWTIssuer,
-		Subject:   userID,
-		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(exp),
-	}, Type: "access", TenantID: tenantID, AuthVersion: version}
-	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := t.SignedString([]byte(s.cfg.JWTSecret))
-	return signed, exp, err
-}
-
-func (s *AuthService) issueRefreshToken(ctx context.Context, userID, tenantID string, version int64) (string, time.Time, error) {
-	if s.refresh == nil {
-		return "", time.Time{}, common.ErrInvalidCredentials
-	}
-	now := time.Now()
-	exp := now.Add(s.cfg.RefreshTokenTTL)
-	// jti: 32 random bytes hex => 64 chars
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", time.Time{}, err
-	}
-	jti := hex.EncodeToString(b)
-	claims := Claims{RegisteredClaims: jwt.RegisteredClaims{
-		Issuer:    s.cfg.JWTIssuer,
-		Subject:   userID,
-		ID:        jti,
-		IssuedAt:  jwt.NewNumericDate(now),
-		ExpiresAt: jwt.NewNumericDate(exp),
-	}, Type: "refresh", TenantID: tenantID, AuthVersion: version}
-	t := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := t.SignedString([]byte(s.cfg.JWTSecret))
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if err := s.refresh.Save(ctx, jti, userID, int64(time.Until(exp).Seconds())); err != nil {
-		return "", time.Time{}, err
-	}
-	return signed, exp, nil
+	return resp, AuthUserInfo{
+		ID: u.ID, Email: u.Email, Name: u.Name, TenantID: tenantID, Roles: roles,
+	}, nil
 }
 
 func (s *AuthService) ValidateToken(ctx context.Context, tokenStr string) (userID string, tenantID string, err error) {
-	parsed, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(token *jwt.Token) (any, error) {
-		return []byte(s.cfg.JWTSecret), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	claims, err := s.validateAccessToken(ctx, tokenStr)
 	if err != nil {
 		return "", "", err
 	}
+	return claims.Subject, claims.TenantID, nil
+}
+
+func (s *AuthService) validateAccessToken(ctx context.Context, tokenStr string) (*Claims, error) {
+	parsed, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(token *jwt.Token) (any, error) {
+		return []byte(s.cfg.JWTSecret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
+	if err != nil {
+		return nil, err
+	}
 	claims, ok := parsed.Claims.(*Claims)
 	if !ok || !parsed.Valid {
-		return "", "", common.ErrInvalidCredentials
+		return nil, common.ErrInvalidCredentials
 	}
 	if claims.Issuer != s.cfg.JWTIssuer {
-		return "", "", common.ErrInvalidCredentials
+		return nil, common.ErrInvalidCredentials
 	}
 	if claims.Type != "access" {
-		return "", "", common.ErrInvalidCredentials
+		return nil, common.ErrInvalidCredentials
 	}
-	if claims.Subject == "" || claims.TenantID == "" {
-		return "", "", common.ErrInvalidCredentials
+	if !claims.sessionScope().Valid() {
+		return nil, common.ErrInvalidCredentials
 	}
 	if err := s.ensureTokenVersion(ctx, claims.Subject, claims.AuthVersion); err != nil {
-		return "", "", err
+		return nil, err
 	}
 	if err := s.ensureUserTenantAccess(ctx, claims.Subject, claims.TenantID); err != nil {
-		return "", "", err
+		return nil, err
 	}
-	return claims.Subject, claims.TenantID, nil
+	if s.sessions == nil {
+		return nil, ErrSessionUnavailable
+	}
+	active, err := s.sessions.Active(ctx, claims.sessionScope())
+	if err != nil {
+		return nil, ErrSessionUnavailable
+	}
+	if !active {
+		return nil, common.ErrInvalidCredentials
+	}
+	return claims, nil
 }
 
 func (s *AuthService) RefreshWithSubject(ctx context.Context, tokenStr string) (TokenResponse, string, string, error) {
@@ -156,37 +131,11 @@ func (s *AuthService) RefreshWithSubject(ctx context.Context, tokenStr string) (
 	if err != nil {
 		return TokenResponse{}, "", "", err
 	}
-	if s.refresh == nil {
-		return TokenResponse{}, "", "", common.ErrInvalidCredentials
-	}
-	ok, err := s.refresh.Consume(ctx, claims.ID, claims.Subject)
+	resp, err := s.refreshSession(ctx, claims)
 	if err != nil {
 		return TokenResponse{}, "", "", err
 	}
-	if !ok {
-		return TokenResponse{}, "", "", common.ErrInvalidCredentials
-	}
-	if err := s.ensureTokenVersion(ctx, claims.Subject, claims.AuthVersion); err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	if err := s.ensureUserTenantAccess(ctx, claims.Subject, claims.TenantID); err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	accessTok, accessExp, err := s.issueAccessToken(claims.Subject, claims.TenantID, claims.AuthVersion)
-	if err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	refreshTok, refreshExp, err := s.issueRefreshToken(ctx, claims.Subject, claims.TenantID, claims.AuthVersion)
-	if err != nil {
-		return TokenResponse{}, "", "", err
-	}
-	return TokenResponse{
-		AccessToken:      accessTok,
-		RefreshToken:     refreshTok,
-		TokenType:        "Bearer",
-		ExpiresIn:        int64(time.Until(accessExp).Seconds()),
-		RefreshExpiresIn: int64(time.Until(refreshExp).Seconds()),
-	}, claims.Subject, claims.TenantID, nil
+	return resp, claims.Subject, claims.TenantID, nil
 }
 
 func (s *AuthService) IdentifyRefreshToken(tokenStr string) (userID string, tenantID string, err error) {
@@ -202,16 +151,88 @@ func (s *AuthService) Logout(ctx context.Context, tokenStr string) error {
 	if err != nil {
 		return nil
 	}
-	if s.refresh == nil {
-		return nil
+	if s.sessions == nil {
+		return ErrSessionUnavailable
 	}
-	return s.refresh.Revoke(ctx, claims.ID)
+	ok, err := s.sessions.Revoke(ctx, claims.sessionState())
+	if err != nil {
+		return ErrSessionUnavailable
+	}
+	if !ok {
+		return ErrSessionConflict
+	}
+	return nil
+}
+
+// SwitchTenant rotates the active tenant and session generation in one
+// authoritative compare-and-transition. The refresh credential must match the
+// bearer session exactly; membership fallback is never accepted here.
+func (s *AuthService) SwitchTenant(ctx context.Context, accessToken, refreshToken, destinationTenantID string) (TenantSwitchResult, error) {
+	if destinationTenantID == "" {
+		return TenantSwitchResult{}, ErrInvalidTenantSwitch
+	}
+	access, err := s.validateAccessToken(ctx, accessToken)
+	if err != nil {
+		return TenantSwitchResult{}, err
+	}
+	refresh, err := s.validateRefreshToken(refreshToken)
+	if err != nil {
+		return TenantSwitchResult{}, common.ErrInvalidCredentials
+	}
+	if refresh.sessionScope() != access.sessionScope() || refresh.AuthVersion != access.AuthVersion {
+		return TenantSwitchResult{}, ErrSessionConflict
+	}
+	if destinationTenantID == access.TenantID {
+		return TenantSwitchResult{}, ErrInvalidTenantSwitch
+	}
+	if err := s.ensureExplicitTenantAccess(ctx, access.Subject, access.TenantID); err != nil {
+		return TenantSwitchResult{}, err
+	}
+	if err := s.ensureExplicitTenantAccess(ctx, access.Subject, destinationTenantID); err != nil {
+		return TenantSwitchResult{}, err
+	}
+	if s.sessions == nil {
+		return TenantSwitchResult{}, ErrSessionUnavailable
+	}
+	if refresh.Generation == ^uint64(0) {
+		return TenantSwitchResult{}, ErrInvalidTenantSwitch
+	}
+
+	old := refresh.sessionState()
+	next := old
+	next.TenantID = destinationTenantID
+	next.Generation++
+	next.RefreshID, err = randomSessionID()
+	if err != nil {
+		return TenantSwitchResult{}, err
+	}
+	response, ttl, err := s.sessionTokens(next, access.AuthVersion)
+	if err != nil {
+		return TenantSwitchResult{}, err
+	}
+	// Recheck expiry at the commit boundary after identity and membership reads.
+	now := time.Now()
+	if access.ExpiresAt == nil || refresh.ExpiresAt == nil ||
+		!access.ExpiresAt.Time.After(now) || !refresh.ExpiresAt.Time.After(now) {
+		return TenantSwitchResult{}, common.ErrInvalidCredentials
+	}
+	ok, err := s.sessions.Transition(ctx, old, next, ttl)
+	if err != nil {
+		return TenantSwitchResult{}, ErrSessionUnavailable
+	}
+	if !ok {
+		return TenantSwitchResult{}, ErrSessionConflict
+	}
+	return TenantSwitchResult{
+		Tokens: response, UserID: access.Subject,
+		SourceTenantID: access.TenantID, DestinationTenantID: destinationTenantID,
+	}, nil
 }
 
 func (s *AuthService) validateRefreshToken(tokenStr string) (*Claims, error) {
 	parsed, err := jwt.ParseWithClaims(tokenStr, &Claims{}, func(token *jwt.Token) (any, error) {
 		return []byte(s.cfg.JWTSecret), nil
-	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +246,7 @@ func (s *AuthService) validateRefreshToken(tokenStr string) (*Claims, error) {
 	if claims.Type != "refresh" {
 		return nil, common.ErrInvalidCredentials
 	}
-	if claims.ID == "" || claims.Subject == "" || claims.TenantID == "" {
+	if claims.ID == "" || !claims.sessionScope().Valid() {
 		return nil, common.ErrInvalidCredentials
 	}
 	return claims, nil
@@ -234,7 +255,7 @@ func (s *AuthService) validateRefreshToken(tokenStr string) (*Claims, error) {
 func (s *AuthService) GetUserPermissions(ctx context.Context, userID string, tenantID string) (map[string]bool, error) {
 	perms, err := s.users.ListUserPermissions(ctx, userID, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, ErrIdentityUnavailable
 	}
 	out := make(map[string]bool, len(perms))
 	for _, p := range perms {
@@ -243,10 +264,28 @@ func (s *AuthService) GetUserPermissions(ctx context.Context, userID string, ten
 	return out, nil
 }
 
+// ListActiveTenants is discovery only; it cannot issue or rotate a token.
+func (s *AuthService) ListActiveTenants(ctx context.Context, userID, currentTenantID string) ([]authdomain.TenantMembership, error) {
+	if userID == "" || currentTenantID == "" {
+		return nil, common.ErrForbidden
+	}
+	if err := s.ensureUserTenantAccess(ctx, userID, currentTenantID); err != nil {
+		return nil, err
+	}
+	items, err := s.users.ListActiveTenants(ctx, userID)
+	if err != nil {
+		return nil, ErrIdentityUnavailable
+	}
+	return items, nil
+}
+
 func (s *AuthService) GetUserInfo(ctx context.Context, userID string, tenantID string) (AuthUserInfo, error) {
 	u, err := s.users.GetByID(ctx, userID)
 	if err != nil {
-		return AuthUserInfo{}, common.ErrNotFound
+		if errors.Is(err, common.ErrNotFound) {
+			return AuthUserInfo{}, common.ErrNotFound
+		}
+		return AuthUserInfo{}, ErrIdentityUnavailable
 	}
 	if !u.Active {
 		return AuthUserInfo{}, common.ErrInactiveUser
@@ -256,11 +295,11 @@ func (s *AuthService) GetUserInfo(ctx context.Context, userID string, tenantID s
 	}
 	roles, err := s.users.ListUserRoles(ctx, userID, tenantID)
 	if err != nil {
-		return AuthUserInfo{}, err
+		return AuthUserInfo{}, ErrIdentityUnavailable
 	}
 	permissions, err := s.users.ListUserPermissions(ctx, userID, tenantID)
 	if err != nil {
-		return AuthUserInfo{}, err
+		return AuthUserInfo{}, ErrIdentityUnavailable
 	}
 	return AuthUserInfo{
 		ID: u.ID, Email: u.Email, Name: u.Name, TenantID: tenantID,
@@ -271,7 +310,10 @@ func (s *AuthService) GetUserInfo(ctx context.Context, userID string, tenantID s
 func (s *AuthService) ensureTokenVersion(ctx context.Context, userID string, version int64) error {
 	u, err := s.users.GetByID(ctx, userID)
 	if err != nil {
-		return common.ErrInvalidCredentials
+		if errors.Is(err, common.ErrNotFound) {
+			return common.ErrInvalidCredentials
+		}
+		return ErrIdentityUnavailable
 	}
 	if !u.Active {
 		return common.ErrInactiveUser
@@ -285,7 +327,18 @@ func (s *AuthService) ensureTokenVersion(ctx context.Context, userID string, ver
 func (s *AuthService) ensureUserTenantAccess(ctx context.Context, userID string, tenantID string) error {
 	ok, err := s.users.UserHasTenant(ctx, userID, tenantID)
 	if err != nil {
-		return err
+		return ErrIdentityUnavailable
+	}
+	if !ok {
+		return common.ErrForbidden
+	}
+	return nil
+}
+
+func (s *AuthService) ensureExplicitTenantAccess(ctx context.Context, userID, tenantID string) error {
+	ok, err := s.users.UserHasExplicitActiveTenant(ctx, userID, tenantID)
+	if err != nil {
+		return ErrIdentityUnavailable
 	}
 	if !ok {
 		return common.ErrForbidden

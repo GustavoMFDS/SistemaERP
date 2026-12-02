@@ -5,6 +5,7 @@ import (
 	"net/mail"
 	"strings"
 
+	"github.com/example/sistemaemgo/internal/modules/audit"
 	"github.com/example/sistemaemgo/internal/modules/common"
 	"github.com/google/uuid"
 )
@@ -38,12 +39,12 @@ func NewService(repo Repository) *Service {
 	return &Service{repo: repo}
 }
 
-func (s *Service) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest) (string, error) {
+func (s *Service) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req CreateRequest, event audit.Event) (string, error) {
 	req.normalize()
 	if err := validateCreateRequest(req); err != nil {
 		return "", err
 	}
-	return s.repo.CreateRequest(ctx, tenantID, actorUserID, requestID, req)
+	return s.repo.CreateRequest(ctx, tenantID, actorUserID, requestID, req, requestMutationEvent(event, tenantID, "", "privacy.request.create"))
 }
 
 func (s *Service) ListRequests(ctx context.Context, tenantID string, limit, offset int) (any, error) {
@@ -58,7 +59,7 @@ func (s *Service) GetRequest(ctx context.Context, tenantID, id string) (any, err
 	return s.repo.GetRequest(ctx, tenantID, id)
 }
 
-func (s *Service) UpdateRequestStatus(ctx context.Context, tenantID, id string, req UpdateStatusRequest) error {
+func (s *Service) UpdateRequestStatus(ctx context.Context, tenantID, id string, req UpdateStatusRequest, event audit.Event) error {
 	req.Status = strings.ToLower(strings.TrimSpace(req.Status))
 	if !isUUID(id) || !validStatus(req.Status) {
 		return common.ErrValidation
@@ -70,10 +71,15 @@ func (s *Service) UpdateRequestStatus(ctx context.Context, tenantID, id string, 
 	if !validStatusTransition(current.Status, req.Status) {
 		return common.ErrConflict
 	}
-	return s.repo.UpdateRequestStatus(ctx, tenantID, id, req.Status, req.Notes)
+	event = requestMutationEvent(event, tenantID, id, "privacy.request.update")
+	event.Metadata = map[string]any{"status": req.Status}
+	return s.repo.UpdateRequestStatus(ctx, tenantID, id, current.Status, req.Status, req.Notes, event)
 }
 
-func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID string) (map[string]any, error) {
+func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID string, event audit.Event) (map[string]any, error) {
+	if !isUUID(requestID) {
+		return nil, common.ErrValidation
+	}
 	req, err := s.repo.GetRequest(ctx, tenantID, requestID)
 	if err != nil {
 		return nil, err
@@ -81,10 +87,13 @@ func (s *Service) ExportSubjectData(ctx context.Context, tenantID, requestID str
 	if req.SubjectID == nil || strings.TrimSpace(*req.SubjectID) == "" {
 		return nil, common.ErrValidation
 	}
-	return s.repo.ExportSubjectData(ctx, tenantID, req.SubjectType, *req.SubjectID)
+	return s.repo.ExportSubjectData(ctx, tenantID, req.SubjectType, *req.SubjectID, requestMutationEvent(event, tenantID, requestID, "privacy.subject.export"))
 }
 
-func (s *Service) AnonymizeSubject(ctx context.Context, tenantID, requestID string) error {
+func (s *Service) AnonymizeSubject(ctx context.Context, tenantID, requestID string, event audit.Event) error {
+	if !isUUID(requestID) {
+		return common.ErrValidation
+	}
 	req, err := s.repo.GetRequest(ctx, tenantID, requestID)
 	if err != nil {
 		return err
@@ -92,10 +101,13 @@ func (s *Service) AnonymizeSubject(ctx context.Context, tenantID, requestID stri
 	if req.SubjectID == nil || strings.TrimSpace(*req.SubjectID) == "" {
 		return common.ErrValidation
 	}
-	return s.repo.AnonymizeSubject(ctx, tenantID, req.SubjectType, *req.SubjectID)
+	return s.repo.AnonymizeSubject(ctx, tenantID, req.SubjectType, *req.SubjectID, requestMutationEvent(event, tenantID, requestID, "privacy.subject.anonymize"))
 }
 
-func (s *Service) BlockSubject(ctx context.Context, tenantID, requestID string) error {
+func (s *Service) BlockSubject(ctx context.Context, tenantID, requestID string, event audit.Event) error {
+	if !isUUID(requestID) {
+		return common.ErrValidation
+	}
 	req, err := s.repo.GetRequest(ctx, tenantID, requestID)
 	if err != nil {
 		return err
@@ -103,15 +115,26 @@ func (s *Service) BlockSubject(ctx context.Context, tenantID, requestID string) 
 	if req.SubjectID == nil || strings.TrimSpace(*req.SubjectID) == "" {
 		return common.ErrValidation
 	}
-	return s.repo.BlockSubject(ctx, tenantID, req.SubjectType, *req.SubjectID)
+	return s.repo.BlockSubject(ctx, tenantID, req.SubjectType, *req.SubjectID, requestMutationEvent(event, tenantID, requestID, "privacy.subject.block"))
 }
 
-func (s *Service) RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest) (string, error) {
+// Derive event identity from the authorized request, never from JSON input.
+func requestMutationEvent(event audit.Event, tenantID, requestID, action string) audit.Event {
+	event.TenantID = tenantID
+	event.ResourceType = "data_subject_request"
+	event.ResourceID = requestID
+	event.Action = action
+	event.Outcome = "success"
+	event.Metadata = nil
+	return event
+}
+
+func (s *Service) RecordConsent(ctx context.Context, tenantID, requestID string, req ConsentCreateRequest, event audit.Event) (string, error) {
 	req.normalize()
 	if err := validateConsent(req); err != nil {
 		return "", err
 	}
-	return s.repo.RecordConsent(ctx, tenantID, requestID, req)
+	return s.repo.RecordConsent(ctx, tenantID, requestID, req, consentMutationEvent(event, tenantID, "", "privacy.consent.create"))
 }
 
 func (s *Service) ListConsents(ctx context.Context, tenantID string, limit, offset int) (any, error) {
@@ -119,11 +142,22 @@ func (s *Service) ListConsents(ctx context.Context, tenantID string, limit, offs
 	return s.repo.ListConsents(ctx, tenantID, limit, offset)
 }
 
-func (s *Service) RevokeConsent(ctx context.Context, tenantID, id string) error {
+func (s *Service) RevokeConsent(ctx context.Context, tenantID, id string, event audit.Event) error {
 	if !isUUID(id) {
 		return common.ErrValidation
 	}
-	return s.repo.RevokeConsent(ctx, tenantID, id)
+	return s.repo.RevokeConsent(ctx, tenantID, id, consentMutationEvent(event, tenantID, id, "privacy.consent.revoke"))
+}
+
+func consentMutationEvent(event audit.Event, tenantID, id, action string) audit.Event {
+	event.TenantID = tenantID
+	event.ResourceType = "consent_record"
+	event.ResourceID = id
+	event.Action = action
+	event.Outcome = "success"
+	// The record holds the purpose; the audit need not duplicate personal text.
+	event.Metadata = nil
+	return event
 }
 
 func (r *CreateRequest) normalize() {

@@ -207,6 +207,9 @@ func (s *FiscalService) GenerateNFeXML(ctx context.Context, tenantID string, act
 	if sale.Status != "finalized" {
 		return "", "", common.ErrSaleNotFinalized
 	}
+	if err := audit.RequireActiveActorTx(ctx, tx, tenantID, actorUserID); err != nil {
+		return "", "", err
+	}
 
 	exists, err := s.fiscal.ExistsInvoiceForSale(ctx, tx, tenantID, req.SaleID)
 	if err != nil {
@@ -257,8 +260,49 @@ func (s *FiscalService) ListXML(ctx context.Context, tenantID string, limit, off
 	return s.fiscal.ListXML(ctx, tenantID, limit, offset)
 }
 
-func (s *FiscalService) DownloadXML(ctx context.Context, tenantID string, id string) (string, []byte, error) {
-	return s.fiscal.GetXMLContent(ctx, tenantID, id)
+func (s *FiscalService) DownloadXML(ctx context.Context, tenantID, id string, event audit.Event) (string, []byte, error) {
+	if s.audit == nil {
+		return "", nil, common.ErrConflict
+	}
+	if s.validate.Var(id, "required,uuid") != nil || event.ActorUserID == "" {
+		return "", nil, common.ErrValidation
+	}
+	tx, err := s.uow.Begin(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tx.Rollback(ctx)
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, event.ActorUserID).Scan(&allowed); err != nil {
+		return "", nil, err
+	}
+	if !allowed {
+		return "", nil, common.ErrForbidden
+	}
+	name, content, storedHash, err := s.fiscal.GetXMLContent(ctx, tx, tenantID, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, common.ErrNotFound
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	sum := sha256.Sum256(content)
+	if hex.EncodeToString(sum[:]) != storedHash {
+		return "", nil, common.ErrConflict
+	}
+	event.TenantID = tenantID
+	event.Action = "fiscal.nfe_xml.download"
+	event.ResourceType = "invoice_xml_file"
+	event.ResourceID = id
+	event.Outcome = "success"
+	event.Metadata = nil
+	if err := s.audit.RecordTx(ctx, tx, event); err != nil {
+		return "", nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", nil, err
+	}
+	return name, content, nil
 }
 
 // The only endpoint for distributing an authorized NFC-e must return
