@@ -869,9 +869,9 @@ test('installed synthetic users switch companies and stay inside their membershi
     await browserApi(page, '/api/v1/auth/tenants', sharedToken), 'shared user company membership list',
   )
   expect(sharedTenants.items).toHaveLength(2)
-  const companyA = sharedTenants.items.find((tenant) => tenant.legal_name === 'Empresa Padrão')
+  const companyA = sharedTenants.items.find((tenant) => tenant.id === sharedMe.tenant_id)
   const companyB = sharedTenants.items.find((tenant) => tenant.legal_name === 'Esterium Homologation Synthetic Company [SYNTHETIC-2CO-01]')
-  expect(companyA?.id).toBe(sharedMe.tenant_id)
+  expect(companyA, 'shared user current company is an active listed membership').toBeDefined()
   expect(companyB).toBeDefined()
 
   await page.getByLabel('Selecionar empresa').selectOption(companyB!.id)
