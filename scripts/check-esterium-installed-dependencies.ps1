@@ -113,11 +113,17 @@ $info.RedirectStandardOutput=$true
 $info.RedirectStandardError=$true
 # Do not inherit arbitrary administrator-shell values or their secrets.
 $info.EnvironmentVariables.Clear()
-$systemRoot=[Environment]::GetEnvironmentVariable('SystemRoot','Machine')
-if([string]::IsNullOrWhiteSpace($systemRoot)){throw 'Windows system directory is unavailable.'}
+$systemDirectory=[Environment]::SystemDirectory
+if([string]::IsNullOrWhiteSpace($systemDirectory) -or -not [IO.Path]::IsPathRooted($systemDirectory) -or
+    -not (Test-Path -LiteralPath $systemDirectory -PathType Container)){
+    throw 'Windows system directory is unavailable.'
+}
+$systemDirectory=[IO.Path]::GetFullPath($systemDirectory)
+$systemRoot=[IO.Path]::GetDirectoryName($systemDirectory)
+if([string]::IsNullOrWhiteSpace($systemRoot)){throw 'Windows system root is unavailable.'}
 $info.EnvironmentVariables['SystemRoot']=$systemRoot
 $info.EnvironmentVariables['WINDIR']=$systemRoot
-$info.EnvironmentVariables['PATH']=(Join-Path $systemRoot 'System32')+';'+$systemRoot
+$info.EnvironmentVariables['PATH']=$systemDirectory+';'+$systemRoot
 $info.EnvironmentVariables['TEMP']=[IO.Path]::GetTempPath()
 $info.EnvironmentVariables['TMP']=[IO.Path]::GetTempPath()
 foreach($name in $environment.Keys){$info.EnvironmentVariables[$name]=[string]$environment[$name]}

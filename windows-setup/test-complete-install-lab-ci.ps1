@@ -583,6 +583,7 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     & (Join-Path $repo 'windows-setup\test-homologation-synthetic-fixture-ci.ps1') `
         -ProvisionerExe (Join-Path $env:ProgramFiles 'EsteriumERP\tools\esterium-provision-homologation.exe') `
         -DatabaseURLFile $inspectURL -TrustedPublisherThumbprint $signerThumbprint
+    $env:ESTERIUM_LAB_MULTI_COMPANY_REQUIRED = '1'
     Assert-AdminLogin $origin
     Assert-FirewallRule $httpsPort $remoteScope
     $activationReceiptPath = Join-Path $env:ProgramData 'Esterium\Installation\installation-ready.json'
@@ -624,6 +625,7 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         Remove-Item Env:ESTERIUM_LAB_SHARED_PASSWORD -ErrorAction SilentlyContinue
         Remove-Item Env:ESTERIUM_LAB_FIRST_EMAIL -ErrorAction SilentlyContinue
         Remove-Item Env:ESTERIUM_LAB_FIRST_PASSWORD -ErrorAction SilentlyContinue
+        Remove-Item Env:ESTERIUM_LAB_MULTI_COMPANY_REQUIRED -ErrorAction SilentlyContinue
         Pop-Location
     }
 
