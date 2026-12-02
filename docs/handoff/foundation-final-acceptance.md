@@ -41,12 +41,14 @@ independente do artefato antes de qualquer uso físico.
 - Provisionador local assinado cria duas empresas e dois usuários estritamente
   sintéticos, com funções diferentes por tenant, dados mínimos de catálogo e
   estoque, sem vendas, XML ou chamada SEFAZ.
-- Provisionamento só aceita a identidade placeholder exata `Empresa Padrão`
-  com CNPJ `00000000000000`, banco local com TLS `verify-full`, schema atual,
-  único administrador inicial e suas memberships padrão, papel PostgreSQL sem
-  privilégios elevados e todas as tabelas de dados operacionais inventariadas
-  nas migrations vazias. Cada transição revalida essa identidade e recusa estado operacional
-  adicional. Senhas seguem por stdin; Apply exige opt-in e confirmação literal.
+- Provisionamento aceita somente uma das duas identidades-base exatas:
+  `Empresa Padrão` com CNPJ `00000000000000`, ou a identidade marcada
+  `Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]` com CNPJ
+  válido `00000000000272` para o bootstrap normal. Em ambos os casos exige banco
+  local com TLS `verify-full`, schema atual, único administrador inicial e suas
+  memberships padrão, papel PostgreSQL sem privilégios elevados e todas as
+  tabelas operacionais vazias. Cada transição revalida a identidade e o estado.
+  Senhas seguem por stdin; Apply exige opt-in e confirmação literal.
 - Fixture hospedada verifica idempotência concorrente, recusa fora de
   `APP_ENV=homologation`, suspensão/reativação/revogação e isolamento/RBAC por
   Playwright. Ela roda apenas no Windows hospedado descartável.
@@ -57,6 +59,40 @@ independente do artefato antes de qualquer uso físico.
 - CI Windows também executa os gates integrados de backup e update/rollback
   sintéticos. Eles não provam SMB real, restauração física ou preservação de
   fila/caixa durante atualização real.
+
+## Comandos preparados para a homologação
+
+Na VM isolada, use PowerShell 5.1 elevado e valores de hash/thumbprint aprovados
+fora da própria instalação. Não calcule a aprovação lendo apenas o arquivo
+instalado. A primeira empresa do laboratório deve usar exatamente a identidade
+sintética `Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]`,
+CNPJ `00000000000272`; não informe dados de uma empresa real.
+
+```powershell
+$approvedManifestSHA256 = '<SHA-256 aprovado do manifesto do candidato>'
+$trustedPublisherThumbprint = '<thumbprint aprovado de 40 caracteres hexadecimais>'
+$tools = Join-Path $env:ProgramFiles 'EsteriumERP\tools'
+$databaseURLFile = Join-Path $env:ProgramData 'Esterium\PostgresApplication\database-url.secret'
+$dependencyCheck = Join-Path $tools 'check-esterium-installed-dependencies.ps1'
+$fixtureTool = Join-Path $tools 'provision-esterium-homologation-fixture.ps1'
+$provisioner = Join-Path $tools 'esterium-provision-homologation.exe'
+
+& $dependencyCheck -ApprovedManifestSHA256 $approvedManifestSHA256 -TrustedPublisherThumbprint $trustedPublisherThumbprint
+& $fixtureTool -DatabaseURLFile $databaseURLFile -ProvisionerExe $provisioner -TrustedPublisherThumbprint $trustedPublisherThumbprint -ApprovedManifestSHA256 $approvedManifestSHA256 -Mode Plan
+```
+
+O diagnóstico deve imprimir `PASS: signed live dependency diagnostic verified PostgreSQL TLS/schema and Garnet TLS/auth/session primitives; service state unchanged.` O probe grava somente chaves Garnet sintéticas com TTL curto. O `Plan` inicial deve imprimir `PLAN: two-company synthetic fixture is ready for homologation; no records changed.`; qualquer outra resposta encerra o procedimento sem Apply.
+
+Depois de revisar o PLAN, crie a fixture. O script pede confirmação literal e
+duas senhas distintas em prompts seguros; não as coloque em argumentos ou
+arquivos:
+
+```powershell
+& $fixtureTool -DatabaseURLFile $databaseURLFile -ProvisionerExe $provisioner -TrustedPublisherThumbprint $trustedPublisherThumbprint -ApprovedManifestSHA256 $approvedManifestSHA256 -Mode Provision -Apply
+& $fixtureTool -DatabaseURLFile $databaseURLFile -ProvisionerExe $provisioner -TrustedPublisherThumbprint $trustedPublisherThumbprint -ApprovedManifestSHA256 $approvedManifestSHA256 -Mode Plan
+```
+
+O segundo `Plan` deve imprimir `PLAN: synthetic fixture membership B is active; no records changed.` Para exercitar transições após concluir os casos de UI, use `-Mode Suspend -Apply`, depois `-Mode Activate -Apply` e, por último, `-Mode Revoke -Apply`; cada chamada exige a mesma confirmação interativa. `Revoke` é terminal para a membership sintética B. Para backup/restauração e atualização/rollback, siga os runbooks abaixo; eles exigem share SMB e alvo de restore reais, aprovados pelo owner.
 
 ## Evidência física anterior e pendente
 

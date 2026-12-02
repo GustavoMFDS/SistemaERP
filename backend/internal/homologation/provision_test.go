@@ -104,7 +104,7 @@ func TestValidatePasswords(t *testing.T) {
 	}
 }
 
-func TestBootstrapPlaceholderMustMatchExactUninitializedIdentity(t *testing.T) {
+func TestHomologationBaseIdentityMustMatchExactAllowlist(t *testing.T) {
 	tests := []struct {
 		name      string
 		legalName string
@@ -113,6 +113,9 @@ func TestBootstrapPlaceholderMustMatchExactUninitializedIdentity(t *testing.T) {
 		want      bool
 	}{
 		{name: "fresh bootstrap placeholder", legalName: "Empresa Padrão", tradeName: "Empresa Padrão", cnpj: "00000000000000", want: true},
+		{name: "explicit synthetic lab bootstrap", legalName: homologationBaseName, tradeName: homologationBaseName, cnpj: homologationBaseCNPJ, want: true},
+		{name: "synthetic marker with changed trade name", legalName: homologationBaseName, tradeName: "Loja Real", cnpj: homologationBaseCNPJ},
+		{name: "synthetic marker with different cnpj", legalName: homologationBaseName, tradeName: homologationBaseName, cnpj: "00000000000191"},
 		{name: "placeholder cnpj with edited legal name", legalName: "Loja Real", tradeName: "Empresa Padrão", cnpj: "00000000000000"},
 		{name: "placeholder cnpj with edited trade name", legalName: "Empresa Padrão", tradeName: "Loja Real", cnpj: "00000000000000"},
 		{name: "real company identity", legalName: "Loja Real", tradeName: "Loja Real", cnpj: "12345678000199"},
@@ -120,8 +123,8 @@ func TestBootstrapPlaceholderMustMatchExactUninitializedIdentity(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isBootstrapPlaceholderCompany(tt.legalName, tt.tradeName, tt.cnpj); got != tt.want {
-				t.Fatalf("isBootstrapPlaceholderCompany(%q, %q, %q) = %t, want %t", tt.legalName, tt.tradeName, tt.cnpj, got, tt.want)
+			if got := isAllowedHomologationBaseCompany(tt.legalName, tt.tradeName, tt.cnpj); got != tt.want {
+				t.Fatalf("isAllowedHomologationBaseCompany(%q, %q, %q) = %t, want %t", tt.legalName, tt.tradeName, tt.cnpj, got, tt.want)
 			}
 		})
 	}

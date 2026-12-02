@@ -124,6 +124,12 @@ repository runbooks alongside the checks below:
 - [`docs/multi-company-session-transition.md`](../multi-company-session-transition.md)
 - [`docs/offline-pdv.md`](../offline-pdv.md)
 
+For the multi-company fixture, bootstrap the first company with the exact
+synthetic base identity and run the signed `Plan`/`Provision` commands in the
+[Foundation acceptance handoff](foundation-final-acceptance.md). That tool
+creates company B, the shared user, the company-A-only user, roles, and minimal
+catalog/stock fixtures transactionally. Do not create these records with SQL.
+
 ## Manual homologation checklist
 
 Record an operator, UTC/local time, candidate artifact hash, VM snapshot ID,
@@ -134,9 +140,9 @@ result is observed and the evidence contains no credentials or real data.
 |---:|---|---|---|
 | 1 | Start from the clean VM snapshot. Verify installer signature, approved publisher thumbprint, SHA-256, and workflow provenance; install the approved package. | Installer accepts the approved package and completes without bypassing a gate. | Save sanitized installer log, artifact hash, OS/build, and screenshot. Pass only if all integrity checks match. |
 | 2 | Start the installed services and perform the first access with a synthetic administrator created through the documented bootstrap flow. | Health/readiness succeeds; login creates a company-scoped session and HttpOnly refresh cookie. | Save service status and sanitized login result. Pass only if no token/cookie is captured and the correct company is active. |
-| 3 | Create two synthetic companies with distinct test CNPJs using the supported setup flow. | Both companies exist as separate tenants. | Save company IDs/CNPJs in a private test record and UI evidence. Pass only if each company is independently selectable and stored. |
-| 4 | Create one user explicitly linked to both companies and one user linked only to the source company. | Memberships are explicit and active; no implicit account linking occurs. | Save membership screen and sanitized tenant-list results. Pass only if the single-company user sees only its one company. |
-| 5 | Assign different roles/permissions to the multi-company user in each company. | Permission set follows the active tenant and is reloaded after switching. | Save role setup and before/after permission screens. Pass only if a permission granted in one company is not inherited in the other. |
+| 3 | Run the signed fixture `Plan`, confirm the exact clean synthetic base, then run `Provision` as described in the Foundation handoff. | The base company and distinct synthetic company B exist as separate tenants; no existing business rows were present or changed. | Save sanitized Plan/Provision output and company identifiers. Pass only if there are exactly two fixture companies and no SQL was run manually. |
+| 4 | Verify the fixture's explicitly linked shared user and the user linked only to company A. | Memberships are explicit and active; the shared user's memberships are A+B and the second user's membership is A only. | Save membership screen and sanitized tenant-list results. Pass only if the single-company user sees only A. |
+| 5 | Verify the manager role on company A and cashier role on company B for the shared user. | Permission set follows the active tenant and is reloaded after switching. | Save role setup and before/after permission screens. Pass only if a permission granted in one company is not inherited in the other. |
 | 6 | Open a source-company cash register with a synthetic opening amount. | Source cash session is open and associated with the source company. | Save register/session IDs and opening screen. Pass only if no other company's register is changed. |
 | 7 | Create one synthetic sale in the source company using a test product and payment. | Sale, payment, stock effect, and audit record remain in the source tenant. | Save synthetic sale ID and sanitized UI/API evidence. Pass only if totals reconcile and no fiscal transmission occurs. |
 | 8 | With no pending/review queue records, select the destination company and confirm the switch. | Server rotates refresh token and session generation atomically; destination session and permissions load. | Save from/to tenant IDs, generation delta, response status, and UI screenshot without credential values. Pass only if the prior generation is rejected. |

@@ -38,11 +38,12 @@ $signerThumbprint = ''
 $httpsThumbprint = ''
 $global:LabAdminEmail = 'ci-admin@esterium.invalid'
 $global:LabAdminPassword = 'CIonly-' + [Guid]::NewGuid().ToString('N')
-# The homologation fixture requires the untouched first-install placeholder.
+# The signed fixture accepts this exact synthetic base identity. Its valid CNPJ
+# lets the normal first-admin bootstrap run without weakening its validation.
 $global:LabPromptValues = @{
-    'Razao social da empresa' = 'Empresa Padrão'
-    'Nome fantasia (opcional)' = 'Empresa Padrão'
-    'CNPJ (14 digitos)' = '00000000000000'
+    'Razao social da empresa' = 'Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]'
+    'Nome fantasia (opcional)' = 'Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]'
+    'CNPJ (14 digitos)' = '00000000000272'
     'Nome do administrador' = 'Pessoa Administradora CI'
     'E-mail do administrador' = $global:LabAdminEmail
     'Crie uma senha forte (12 a 72 bytes UTF-8)' = $global:LabAdminPassword

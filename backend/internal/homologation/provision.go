@@ -15,11 +15,13 @@ import (
 )
 
 const (
-	FixtureKey      = "esterium-homologation-two-company-v1"
-	ConfirmPhrase   = "I CONFIRM HOMOLOGATION FIXTURE"
-	schemaVersion   = 56
-	placeholderCNPJ = "00000000000000"
-	syntheticCNPJ   = "99999999999999"
+	FixtureKey           = "esterium-homologation-two-company-v1"
+	ConfirmPhrase        = "I CONFIRM HOMOLOGATION FIXTURE"
+	schemaVersion        = 56
+	placeholderCNPJ      = "00000000000000"
+	homologationBaseName = "Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]"
+	homologationBaseCNPJ = "00000000000272"
+	syntheticCNPJ        = "99999999999999"
 )
 
 // Every tenant-owned operational table must be empty before provisioning and
@@ -276,7 +278,7 @@ func checkInitialDatabase(ctx context.Context, db reader, fixture fixtureIDs) er
 	var companyID, legalName, tradeName, cnpj string
 	if err := db.QueryRow(ctx, "SELECT id::text, legal_name, COALESCE(trade_name,''), cnpj FROM companies ORDER BY created_at, id LIMIT 1").
 		Scan(&companyID, &legalName, &tradeName, &cnpj); err != nil ||
-		companyID == fixture.companyB || !isBootstrapPlaceholderCompany(legalName, tradeName, cnpj) {
+		companyID == fixture.companyB || !isAllowedHomologationBaseCompany(legalName, tradeName, cnpj) {
 		return ErrUnsafeState
 	}
 	var activeAdmin bool
@@ -321,8 +323,10 @@ func ensureTenantTablesEmpty(ctx context.Context, db reader, allowed map[string]
 	return nil
 }
 
-func isBootstrapPlaceholderCompany(legalName, tradeName, cnpj string) bool {
-	return legalName == "Empresa Padrão" && tradeName == "Empresa Padrão" && cnpj == placeholderCNPJ
+func isAllowedHomologationBaseCompany(legalName, tradeName, cnpj string) bool {
+	placeholder := legalName == "Empresa Padrão" && tradeName == "Empresa Padrão" && cnpj == placeholderCNPJ
+	syntheticLab := legalName == homologationBaseName && tradeName == homologationBaseName && cnpj == homologationBaseCNPJ
+	return placeholder || syntheticLab
 }
 
 func createFixture(ctx context.Context, tx pgx.Tx, sharedHash, firstHash []byte) error {

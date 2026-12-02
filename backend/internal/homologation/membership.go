@@ -25,7 +25,7 @@ func inspectFixture(ctx context.Context, db reader, fixture fixtureIDs) (Snapsho
 	var companyALegalName, companyATradeName, companyACNPJ string
 	if err := db.QueryRow(ctx, "SELECT legal_name, COALESCE(trade_name,''), cnpj FROM companies WHERE id=$1", companyA).
 		Scan(&companyALegalName, &companyATradeName, &companyACNPJ); err != nil ||
-		!isBootstrapPlaceholderCompany(companyALegalName, companyATradeName, companyACNPJ) {
+		!isAllowedHomologationBaseCompany(companyALegalName, companyATradeName, companyACNPJ) {
 		return Snapshot{}, ErrFixtureConflict
 	}
 	var activeAdmin bool
