@@ -16,9 +16,9 @@
 | Commit funcional desta revisão | `5737cec07a64b1c5c3ff5deb50ce20e9911dfe69` |
 | Commit dos testes focais REV-02 | `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
 | Migrações SQL | Sem alterações; fixture exige schema 56 ou superior e mantém as migrations idênticas |
-| Head publicado | Branch existente do PR #276; SHA exato permanece nos metadados do PR. Este handoff é documental; código/testes focais seguem em `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
-| CI geral hospedado | PASS — [CI #46959095803](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095803), 21/21 no head `2b07cda6c82b5aabc8a01229975e3c41472bda5c`; [#46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun no head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21 no código/teste `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
-| Gate Windows hospedado | PASS — [Windows Setup #544](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095809), 6 success/4 skipped no head `2b07cda6c82b5aabc8a01229975e3c41472bda5c`, tentativa 2; tentativa 1 falhou em uma rota Playwright no EDB e rerun passou. [#543](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714663) passou 6/4 no head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#539](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46946970360) passou no head `d5c0eb5b2e69535e6f6e540b805e8f951fa71d3c`; [#538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [run de PR](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612) passaram no código/teste `64bfbf10` |
+| Head com gates registrados | `e03c8e402c18c8ab31a32dea35940780da3e9925`; CI #3271 21/21 e Windows Setup #545 tentativa 2 6 success/4 skipped. Este handoff é documental; código/testes focais seguem em `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
+| CI geral hospedado | PASS — [CI #3271](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46967312661), 21/21 no head `e03c8e402c18c8ab31a32dea35940780da3e9925`; [#46959095803](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095803), 21/21 no head `2b07cda6c82b5aabc8a01229975e3c41472bda5c`; [#46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun no head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21 no código/teste `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
+| Gate Windows hospedado | PASS — [Windows Setup #545](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46967312685), tentativa 2, 6 success/4 skipped no head `e03c8e402c18c8ab31a32dea35940780da3e9925`; tentativa 1 teve falha no lab ZIP, registrada abaixo. [#544](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46959095809), tentativa 2, 6/4 no head `2b07cda6c82b5aabc8a01229975e3c41472bda5c`; [#543](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714663) passou 6/4 no head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#539](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46946970360) passou no head `d5c0eb5b2e69535e6f6e540b805e8f951fa71d3c`; [#538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [run de PR](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612) passaram no código/teste `64bfbf10` |
 | VM/VirtualBox e ERP existente | Não acessados nem modificados; nenhuma instalação local foi executada |
 | `main` | Intocada |
 
@@ -47,6 +47,22 @@ descartáveis; nenhuma VM ou instalação do usuário foi acessada. Este handoff
 somente documentação; aprovação independente da mídia segue necessária antes de
 uso físico. A tentativa ZIP anterior continua registrada como falha sem causa
 estabelecida.
+
+No head `e03c8e402c18c8ab31a32dea35940780da3e9925`, o CI #3271 passou 21/21.
+O Windows Setup #545 terminou `success` na tentativa 2, com 6 jobs `success` e
+4 jobs `skipped` por serem opt-ins. Na tentativa 1, o lab ZIP respondeu
+`service_unavailable` (HTTP 503) ao login que esperava HTTP 200, registrou deadlines
+em `auth_login_identifier` e `product_import` com observações de pool stale e falhou
+uma asserção de link de ativação subsequente. O rerun de jobs falhos e do gate
+agregado passou sem alteração de código. A causa inicial não foi estabelecida; a
+correlação com a pendência Garnet/rate-limit #273 não prova causa-raiz, então #273
+continua aberta. Evidência ZIP do rerun: artifact
+`esterium-complete-install-browser-evidence-zip`, ID `15657340473`,
+`sha256:908a74bd79b7fb6389d595190c54ba33c3a1523995f221d03b61d49c584a90b7`.
+Evidência EDB: artifact ID `15654900339`,
+`sha256:fcda2a9e78b9b4e2f7c14478ad77f2bfb7ffea43ee37d23d6bc2e316b835f49d`.
+O update assinado de laboratório foi publicado como artifact ID `15655595096`,
+`sha256:beaed54f01e4f6e1617aaf158f81f3cabf5e7db9a940881da98e02a20a476dd6`.
 
 ## Gates locais deste candidato
 
