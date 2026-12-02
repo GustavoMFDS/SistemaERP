@@ -217,6 +217,23 @@ async function loginUi(page: Page): Promise<string> {
   return token
 }
 
+async function loginSyntheticUi(page: Page, email: string, password: string): Promise<string> {
+  await page.goto('/login')
+  await page.getByLabel(/E-mail/).fill(email)
+  await page.getByLabel('Senha', { exact: true }).fill(password)
+  const loginResponsePromise = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().endsWith('/api/v1/auth/login'),
+  )
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click()
+  const loginResponse = await loginResponsePromise
+  expect(loginResponse.status(), 'Synthetic installed-lab UI login').toBe(200)
+  await expect(page).toHaveURL(/\/home$/)
+  const payload = await loginResponse.json() as { token?: { access_token?: string } }
+  const token = payload.token?.access_token ?? ''
+  expect(token).not.toBe('')
+  return token
+}
+
 test('installed HTTPS login opens all 17 screens and both route redirects', async ({ page }) => {
   const evidenceDir = process.env.ESTERIUM_LAB_EVIDENCE_DIR ?? ''
   expect(evidenceDir).not.toBe('')
@@ -826,5 +843,99 @@ test('installed ERP completes synthetic retail operations, checks the fiscal gat
     await page.screenshot({ path: join(evidenceDir, 'installed-real-operations.png'), fullPage: true })
   } finally {
     await cashierContext.close()
+  }
+})
+
+test('installed synthetic users switch companies and stay inside their memberships and roles', async ({ page, browser }) => {
+  const sharedEmail = process.env.ESTERIUM_LAB_SHARED_EMAIL ?? ''
+  const sharedPassword = process.env.ESTERIUM_LAB_SHARED_PASSWORD ?? ''
+  const firstEmail = process.env.ESTERIUM_LAB_FIRST_EMAIL ?? ''
+  const firstPassword = process.env.ESTERIUM_LAB_FIRST_PASSWORD ?? ''
+  expect(process.env.ESTERIUM_INSTALLED_LAB).toBe('1')
+  if (!sharedEmail || sharedPassword.length < 12 || !firstEmail || firstPassword.length < 12) {
+    throw new Error('The signed disposable multi-company fixture credentials were not provided.')
+  }
+
+  const sharedToken = await loginSyntheticUi(page, sharedEmail, sharedPassword)
+  const sharedMe = expectBody<{ tenant_id: string; roles: string[]; permissions: string[] }>(
+    await browserApi(page, '/api/v1/auth/me', sharedToken), 'shared user company A identity',
+  )
+  expect(sharedMe.roles).toContain('manager')
+  expect(sharedMe.permissions).toContain('product:write')
+  const sharedTenants = expectBody<{ items: { id: string; legal_name: string }[] }>(
+    await browserApi(page, '/api/v1/auth/tenants', sharedToken), 'shared user company membership list',
+  )
+  expect(sharedTenants.items).toHaveLength(2)
+  const companyA = sharedTenants.items.find((tenant) => tenant.legal_name === 'Empresa Padrão')
+  const companyB = sharedTenants.items.find((tenant) => tenant.legal_name === 'Esterium Homologation Synthetic Company [SYNTHETIC-2CO-01]')
+  expect(companyA?.id).toBe(sharedMe.tenant_id)
+  expect(companyB).toBeDefined()
+
+  await page.getByLabel('Selecionar empresa').selectOption(companyB!.id)
+  const switchResponsePromise = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().endsWith('/api/v1/auth/switch-tenant'),
+  )
+  page.once('dialog', (dialog) => { void dialog.accept() })
+  await page.getByRole('button', { name: 'Trocar', exact: true }).click()
+  const switchResponse = await switchResponsePromise
+  expect(switchResponse.status(), 'Shared user company B switch').toBe(200)
+  const switched = await switchResponse.json() as { access_token?: string; tenant_id?: string }
+  const companyBToken = switched.access_token ?? ''
+  expect(switched.tenant_id).toBe(companyB!.id)
+  expect(companyBToken).not.toBe('')
+  await expect(page.getByLabel('Empresa ativa')).toContainText(companyB!.legal_name)
+
+  const companyBMe = expectBody<{ tenant_id: string; roles: string[]; permissions: string[] }>(
+    await browserApi(page, '/api/v1/auth/me', companyBToken), 'shared user company B identity',
+  )
+  expect(companyBMe.tenant_id).toBe(companyB!.id)
+  expect(companyBMe.roles).toEqual(['cashier'])
+  expect(companyBMe.permissions).toContain('sale:write')
+  expect(companyBMe.permissions).not.toContain('product:write')
+  expect(companyBMe.permissions).not.toContain('finance:read')
+  expect(companyBMe.permissions).not.toContain('team:manage')
+  const deniedProductWrite = await browserApi(page, '/api/v1/products', companyBToken, {
+    method: 'POST', body: {},
+  })
+  expect(deniedProductWrite.status, 'Company B cashier cannot create a product').toBe(403)
+
+  await page.goto('/products')
+  await expect(page.getByRole('heading', { name: 'Produtos da loja' })).toBeVisible()
+  await expect(page.getByText('Produto Sintético B', { exact: true })).toBeVisible()
+  await expect(page.getByText('Produto Sintético A', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Adicionar produto manualmente', { exact: true })).toHaveCount(0)
+
+  const firstContext = await browser.newContext({ ignoreHTTPSErrors: false })
+  try {
+    const firstPage = await firstContext.newPage()
+    const firstToken = await loginSyntheticUi(firstPage, firstEmail, firstPassword)
+    const firstMe = expectBody<{ tenant_id: string; roles: string[]; permissions: string[] }>(
+      await browserApi(firstPage, '/api/v1/auth/me', firstToken), 'company A only user identity',
+    )
+    const firstTenants = expectBody<{ items: { id: string; legal_name: string }[] }>(
+      await browserApi(firstPage, '/api/v1/auth/tenants', firstToken), 'company A only user memberships',
+    )
+    expect(firstTenants.items).toHaveLength(1)
+    expect(firstTenants.items[0].id).toBe(companyA!.id)
+    expect(firstMe.tenant_id).toBe(companyA!.id)
+    expect(firstMe.roles).toEqual(['cashier'])
+    expect(firstMe.permissions).toContain('sale:write')
+    expect(firstMe.permissions).not.toContain('product:write')
+    await expect(firstPage.locator('#tenant-switch')).toHaveCount(0)
+    await firstPage.goto('/products')
+    await expect(firstPage.getByText('Produto Sintético A', { exact: true })).toBeVisible()
+    await expect(firstPage.getByText('Produto Sintético B', { exact: true })).toHaveCount(0)
+    const deniedSwitch = await browserApi(firstPage, '/api/v1/auth/switch-tenant', firstToken, {
+      method: 'POST', body: { target_tenant_id: companyB!.id },
+    })
+    expect([400, 403]).toContain(deniedSwitch.status)
+
+    const evidenceDir = process.env.ESTERIUM_LAB_EVIDENCE_DIR
+    if (evidenceDir) {
+      await page.screenshot({ path: join(evidenceDir, 'installed-multicompany-company-b-cashier.png'), fullPage: true })
+      await firstPage.screenshot({ path: join(evidenceDir, 'installed-multicompany-company-a-only.png'), fullPage: true })
+    }
+  } finally {
+    await firstContext.close()
   }
 })

@@ -50,6 +50,9 @@ $targets = @(
 if (Test-Path -LiteralPath (Join-Path $bundle 'tools\esterium-bootstrap-admin.exe') -PathType Leaf) {
     $targets += (Join-Path $bundle 'tools\esterium-bootstrap-admin.exe')
 }
+if (Test-Path -LiteralPath (Join-Path $bundle 'tools\esterium-provision-homologation.exe') -PathType Leaf) {
+    $targets += (Join-Path $bundle 'tools\esterium-provision-homologation.exe')
+}
 $targets += @(Get-ChildItem -LiteralPath (Join-Path $bundle 'tools') -Filter '*.ps1' -File |
     ForEach-Object { $_.FullName })
 foreach ($file in $targets) {

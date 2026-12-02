@@ -286,7 +286,7 @@ try {
 
     Write-Output 'Creating a runner-local, non-release Authenticode identity for the signed path.'
     $signedTargets = @(Get-ChildItem -LiteralPath (Join-Path $bundle 'tools') -Filter '*.ps1' -File | ForEach-Object { $_.FullName })
-    $signedTargets += @((Join-Path $bundle 'esterium-server.exe'), (Join-Path $bundle 'tools\esterium-migrate.exe'), (Join-Path $bundle 'tools\esterium-pg-tls-certgen.exe'), (Join-Path $bundle 'tools\esterium-lan-tls-preflight.exe'), (Join-Path $bundle 'tools\esterium-bootstrap-admin.exe'))
+    $signedTargets += @((Join-Path $bundle 'esterium-server.exe'), (Join-Path $bundle 'tools\esterium-migrate.exe'), (Join-Path $bundle 'tools\esterium-pg-tls-certgen.exe'), (Join-Path $bundle 'tools\esterium-lan-tls-preflight.exe'), (Join-Path $bundle 'tools\esterium-bootstrap-admin.exe'), (Join-Path $bundle 'tools\esterium-provision-homologation.exe'))
     foreach ($path in $signedTargets) {
         $signature = Set-AuthenticodeSignature -LiteralPath $path -Certificate $signer -HashAlgorithm SHA256
         if ($signature.Status -ne [Management.Automation.SignatureStatus]::Valid -or $null -eq $signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint.ToUpperInvariant() -cne $signerThumbprint) {
@@ -564,6 +564,8 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     }
     Assert-InstalledServices
     Wait-ERPReady $httpsPort 120
+    & (Join-Path $env:ProgramFiles 'EsteriumERP\tools\check-esterium-installed-dependencies.ps1') `
+        -ApprovedManifestSHA256 $manifestSHA256 -TrustedPublisherThumbprint $signerThumbprint
     # Reuse the already validated disposable Batch fixture against the actual
     # signed installation. Run Windows PowerShell to match the scheduler.
     $batchFixture=Join-Path $repo 'scripts\test-esterium-backup-real-batch-ci.ps1'
@@ -578,6 +580,9 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         throw 'Read-only first-admin inspection failed to confirm the committed fixture.'
     }
     Write-Output 'PASS: installed first-admin status inspection returned only ADMIN_COMMITTED.'
+    & (Join-Path $repo 'windows-setup\test-homologation-synthetic-fixture-ci.ps1') `
+        -ProvisionerExe (Join-Path $env:ProgramFiles 'EsteriumERP\tools\esterium-provision-homologation.exe') `
+        -DatabaseURLFile $inspectURL -TrustedPublisherThumbprint $signerThumbprint
     Assert-AdminLogin $origin
     Assert-FirewallRule $httpsPort $remoteScope
     $activationReceiptPath = Join-Path $env:ProgramData 'Esterium\Installation\installation-ready.json'
@@ -615,6 +620,10 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         Remove-Item Env:ESTERIUM_INSTALLED_LAB -ErrorAction SilentlyContinue
         Remove-Item Env:E2E_IGNORE_HTTPS_ERRORS -ErrorAction SilentlyContinue
         Remove-Item Env:ESTERIUM_LAB_EVIDENCE_DIR -ErrorAction SilentlyContinue
+        Remove-Item Env:ESTERIUM_LAB_SHARED_EMAIL -ErrorAction SilentlyContinue
+        Remove-Item Env:ESTERIUM_LAB_SHARED_PASSWORD -ErrorAction SilentlyContinue
+        Remove-Item Env:ESTERIUM_LAB_FIRST_EMAIL -ErrorAction SilentlyContinue
+        Remove-Item Env:ESTERIUM_LAB_FIRST_PASSWORD -ErrorAction SilentlyContinue
         Pop-Location
     }
 

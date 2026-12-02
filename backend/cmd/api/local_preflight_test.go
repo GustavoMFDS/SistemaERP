@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -27,6 +31,18 @@ func TestParseStartupMode(t *testing.T) {
 				t.Fatalf("mode=%v err=%v, want mode=%v error=%v", mode, err, tc.mode, tc.bad)
 			}
 		})
+	}
+}
+
+func TestDependencyCheckFailureLogSuppressesDriverDetails(t *testing.T) {
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil))
+	logDependencyCheckFailure(logger, errors.New("synthetic-secret postgres://user:password@host/db"))
+	if strings.Contains(output.String(), "synthetic-secret") || strings.Contains(output.String(), "password") || strings.Contains(output.String(), "host") {
+		t.Fatalf("dependency diagnostic leaked an underlying error: %s", output.String())
+	}
+	if !strings.Contains(output.String(), "details suppressed") {
+		t.Fatalf("dependency diagnostic did not emit its fixed failure label: %s", output.String())
 	}
 }
 

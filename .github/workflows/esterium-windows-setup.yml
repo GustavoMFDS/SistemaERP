@@ -14,6 +14,9 @@ on:
       - 'scripts/test-esterium-garnet-real-aof-ci.ps1'
       - 'scripts/apply-esterium-initial-schema.ps1'
       - 'scripts/bootstrap-esterium-first-admin.ps1'
+      - 'scripts/provision-esterium-homologation-fixture.ps1'
+      - 'scripts/check-esterium-installed-dependencies.ps1'
+      - 'scripts/test-esterium-upgrade-plan.ps1'
       - 'scripts/activate-esterium-local-first-install.ps1'
       - 'scripts/repair-esterium-local-install.ps1'
       - 'scripts/uninstall-esterium-local-app.ps1'
@@ -26,6 +29,8 @@ on:
       - 'backend/cmd/api/**'
       - 'backend/internal/app/**'
       - 'backend/cmd/esterium-bootstrap-admin/**'
+      - 'backend/cmd/esterium-provision-homologation/**'
+      - 'backend/internal/homologation/**'
       - 'backend/cmd/pg-tls-certgen/**'
       - 'backend/internal/bootstrapadmin/**'
       - 'backend/internal/config/**'
@@ -271,6 +276,8 @@ jobs:
               'scripts/test-esterium-postgres-real-tls-ci.ps1',
               'scripts/test-esterium-garnet-real-aof-ci.ps1',
               'scripts/bootstrap-esterium-first-admin.ps1',
+              'scripts/check-esterium-installed-dependencies.ps1',
+              'scripts/test-esterium-upgrade-plan.ps1',
               'scripts/apply-esterium-initial-schema.ps1',
               'scripts/activate-esterium-local-first-install.ps1',
               'scripts/repair-esterium-local-install.ps1',
@@ -481,6 +488,9 @@ jobs:
               'scripts/prepare-esterium-local-dependency-configs.ps1',
               'scripts/install-esterium-local-dependencies.ps1',
               'scripts/setup-esterium-local-dependencies.ps1',
+              'scripts/check-esterium-installed-dependencies.ps1',
+              'scripts/provision-esterium-homologation-fixture.ps1',
+              'scripts/test-esterium-upgrade-plan.ps1',
               'scripts/install-esterium-local-complete.ps1')) {
             $path = Join-Path $env:GITHUB_WORKSPACE $relative
             $tokens = $null; $errors = $null

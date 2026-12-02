@@ -2,7 +2,12 @@
 
 **Status: BLOCKED — NOT READY FOR FINAL VM VALIDATION**
 
-PR #275 is open as a draft against the Foundation. Its description holds the validation receipt for the published head, including the exact commit, workflow runs, installer identity and hashes. The manual VM checklist has not been run. The project owner conducts that homologation separately.
+This handoff documents physical validation of the multi-company/session feature.
+PR #275 was merged into the Foundation at `baeb6cbb741afd7d109b780f7e31b0fbb46fc523`;
+its artifacts and run receipts below are historical evidence for that feature commit. The Foundation
+closeout and its current draft candidate are tracked separately in
+[`foundation-final-acceptance.md`](foundation-final-acceptance.md). The manual
+VM checklist below has not been run.
 
 ## Candidate identification
 
@@ -19,7 +24,7 @@ PR #275 is open as a draft against the Foundation. Its description holds the val
 | Existing auth candidate preserved | `agent/pr270-session-auth-wiring-local-20261201` at `467c505b9c8e878fe5bfb2c85f914bcd11de86eb` is an ancestor of this candidate. |
 | Playwright tenant-switch spec SHA tested locally | `253c544c` |
 | Playwright cross-engine selection SHA | `2605ca87` |
-| Candidate PR | [#275 — secure multi-company session switch](https://github.com/GustavoMFDS/SistemaERP/pull/275), open draft; base `codex/integration-212-215-20261101`. |
+| Source PR | [#275 — secure multi-company session switch](https://github.com/GustavoMFDS/SistemaERP/pull/275), merged into `codex/integration-212-215-20261101` at `baeb6cbb741afd7d109b780f7e31b0fbb46fc523`. |
 | Application version | `APP_VERSION` defaults to `dev`; release version not assigned |
 | VM-LAB executable | `EsteriumERP-Setup-VM-LAB.exe`, SHA-256 `71fdcd39b8bcde7bde047b092256cbcc375632b0e373370a89c3c1647c030e4e`, recorded by Get-FileHash and the package manifest in the [EDB job](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46734103823/job/142953411807) |
 | VM-LAB artifact archive | [esterium-vm-lab-installer, artifact 15535378007](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46734103823/artifacts/15535378007), archive SHA-256 `4f64d26a901e0b1efe1e1577227578ebae7042516199760187b01fb1139cef45`, expires 2026-12-08 20:23 UTC |
@@ -78,7 +83,7 @@ The tables above retain the commit to which each observation belongs. The latest
 - [Issue #273](https://github.com/GustavoMFDS/SistemaERP/issues/273) remains open. EDB/ZIP first-install and update gates passed on the current candidate, but the earlier Garnet deadline root cause remains unknown. Do not claim it is fixed.
 - No owner-run Windows VM setup, service recovery, backup, or restore result exists. Automated EDB/ZIP and app-update checks do not substitute for that homologation.
 - No local PostgreSQL/Redis runtime validation was possible: Docker engine was unavailable, the installed Redis executable failed before startup with a Windows DLL relocation error, and no pinned Garnet bundle was staged. The tagged fixture compiled but skipped; do not treat that as integration evidence.
-- PR #275 remains a draft; no review or merge decision exists.
+- PR #275 is integrated. This owner-run VM homologation remains unexecuted.
 - Old JWTs without session family/generation claims require an explicit login. Do not mix old and new backend replicas during rollout. Preserve offline sales and cash state through an upgrade; never clear or replay them to recover authentication.
 
 ## Windows VM preparation
@@ -150,4 +155,9 @@ result is observed and the evidence contains no credentials or real data.
 
 ## Final acceptance boundary
 
-Mark **READY FOR FINAL VM VALIDATION** when the candidate is integrated into the Foundation, its applicable gates are green, and the installer and provenance match the approved candidate. Record the validated code SHA and the Foundation integration SHA separately. The owner performs the manual VM checklist after readiness. Keep #270 and #8 open until manual homologation is complete. Keep #273 open while its cause remains unknown.
+The feature is integrated into the Foundation. Keep this handoff **BLOCKED**
+until the current Foundation candidate's applicable gates are green, provenance
+is independently approved, and the owner completes the manual checklist.
+Record validated code and Foundation integration SHAs separately. Keep #270
+and #8 open until manual homologation is complete; keep #273 open while its
+cause remains unknown.

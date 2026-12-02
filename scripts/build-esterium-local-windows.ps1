@@ -106,6 +106,8 @@ try {
     try {
         & go build -trimpath -o (Join-Path $toolsDir 'esterium-bootstrap-admin.exe') ./cmd/esterium-bootstrap-admin
         if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar bootstrap seguro do primeiro administrador.' }
+        & go build -trimpath -o (Join-Path $toolsDir 'esterium-provision-homologation.exe') ./cmd/esterium-provision-homologation
+        if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar provisionador sintetico de homologacao.' }
         & go build -trimpath -o (Join-Path $toolsDir 'esterium-pg-tls-certgen.exe') ./cmd/pg-tls-certgen
         if ($LASTEXITCODE -ne 0) { throw 'Falha ao compilar gerador TLS PostgreSQL.' }
         & go build -trimpath -o (Join-Path $toolsDir 'esterium-lan-tls-preflight.exe') ./cmd/lan-tls-preflight
@@ -157,6 +159,7 @@ foreach ($tool in @(
     'check-esterium-windows-host.ps1',
     'unregister-esterium-windows-service.ps1',
     'check-esterium-local-dependencies.ps1',
+    'check-esterium-installed-dependencies.ps1',
     'check-esterium-lan-terminal.ps1',
     'plan-esterium-windows-upgrade.ps1',
     'plan-esterium-local-setup.ps1',
@@ -189,6 +192,7 @@ foreach ($tool in @(
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $tool) -Destination (Join-Path $toolsDir $tool) -ErrorAction Stop
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'bootstrap-esterium-first-admin.ps1') -Destination (Join-Path $toolsDir 'bootstrap-esterium-first-admin.ps1') -ErrorAction Stop
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'provision-esterium-homologation-fixture.ps1') -Destination (Join-Path $toolsDir 'provision-esterium-homologation-fixture.ps1') -ErrorAction Stop
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage-esterium-postgres-backup-role.sql') -Destination (Join-Path $toolsDir 'stage-esterium-postgres-backup-role.sql') -ErrorAction Stop
 Copy-Item -LiteralPath (Join-Path $Root 'backend/seed/seed.prod.sql') -Destination (Join-Path $toolsDir 'seed.prod.sql') -ErrorAction Stop
 Copy-Item -LiteralPath (Join-Path $Root 'backend/migrations') -Destination (Join-Path $OutputDir 'migrations') -Recurse -ErrorAction Stop
