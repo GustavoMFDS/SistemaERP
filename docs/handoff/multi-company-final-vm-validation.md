@@ -144,6 +144,13 @@ source. The physical clone/restore gate remains pending under #239, so these
 manual scenarios are PREPARED / NOT RUN until the owner has an approved isolated
 target.
 
+Automated evidence for the current code is [Windows Setup run #536](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46934753678)
+on `de77cbf9f169aac4e0bebdb3b9b81eaf029d56ac`: ZIP and EDB disposable install
+labs, installed-browser acceptance, fixture override refusals, normal app-role
+DML blocking/resume, and suspend/activate preservation passed. This run used
+GitHub-hosted disposable runners; it did not access the owner's VM. It does not
+mark the four physical-copy scenarios above as executed.
+
 Use one isolated copy per scenario and save table counts/record IDs before and
 after each CLI attempt:
 
