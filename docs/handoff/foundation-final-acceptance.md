@@ -45,7 +45,7 @@ como falha sem causa estabelecida.
 | Playwright e navegador instalado | PASS no laboratório Windows #536 para ZIP e EDB | `npm run test:e2e -- --list` local descobriu 238 casos/94 arquivos; suíte local não executada |
 | `test:assets` + `test:brand` | PASS | Ícones/manifesto e metadados compilados conferidos |
 | Parser PowerShell + `git diff --check` + gofmt | PASS | Sintaxe/whitespace; não equivale a assinatura ou Apply |
-| CI geral no head documental | Ver checks do [PR #276](https://github.com/GustavoMFDS/SistemaERP/pull/276) para o SHA corrente | O push inicial não gerou run `pull_request`; o recibo documental será publicado sem alterar código |
+| CI geral no head documental | NOT RUN — pushes na branch não geraram evento `pull_request`; `gh workflow run ci.yml` respondeu HTTP 422 porque `ci.yml` não declara `workflow_dispatch` | Equivalentes locais `go test ./...`, `go vet ./...`, build/lint/assets/brand, PowerShell parser e `git diff --check` passaram; não alterei workflow fora do escopo |
 
 ## Resolução da revisão de aceite (#276)
 
