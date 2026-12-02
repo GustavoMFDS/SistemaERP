@@ -27,6 +27,8 @@ const (
 // Every tenant-owned operational table must be empty before provisioning and
 // remain empty except for the exact fixture rows. Keep this inventory aligned
 // with migrations so a fixture can never be layered over business state.
+// fiscal_worker_identities is global machine state, validated separately as
+// the one bounded local-preflight identity created by an active ERP service.
 var tenantDataTables = []string{
 	"customers", "categories", "products", "inventory_balances", "inventory_movements",
 	"cash_registers", "cash_sessions", "sales", "sale_items", "payments", "ledger_entries",
@@ -38,7 +40,7 @@ var tenantDataTables = []string{
 	"product_fiscal_profiles", "sale_item_fiscal_snapshots", "invoice_item_tax_calculations", "invoice_fiscal_events",
 	"nfce_number_inutilizations", "opening_stock_batches", "setup_step_reviews", "product_import_batches",
 	"staff_invitations", "product_images", "product_variations", "sale_fiscal_intents", "invoice_authorized_xml_files",
-	"fiscal_dispatch_jobs", "fiscal_worker_identities", "fiscal_preflight_audit_events", "fiscal_emission_preparations",
+	"fiscal_dispatch_jobs", "fiscal_preflight_audit_events", "fiscal_emission_preparations",
 	"nfce_consult_recovery_jobs", "nfce_auto_homologation_jobs", "staff_password_resets",
 }
 
@@ -60,7 +62,7 @@ func SanitizedDiagnosticCode(err error) string {
 	var failure preconditionFailure
 	if errors.As(err, &failure) {
 		switch failure {
-		case "database-role", "schema-version", "role-permissions", "fixture-query",
+		case "database-role", "schema-version", "role-permissions", "fixture-query", "technical-identity",
 			"base-company", "bootstrap-admin", "bootstrap-memberships", "operational-data":
 			return string(failure)
 		default:
@@ -256,6 +258,9 @@ func inspectDB(ctx context.Context, db reader) (Snapshot, error) {
 	if err := checkDatabase(ctx, db); err != nil {
 		return Snapshot{}, err
 	}
+	if err := checkLocalFiscalPreflightIdentities(ctx, db); err != nil {
+		return Snapshot{}, err
+	}
 	fixture := ids()
 	var markerCount int
 	err := db.QueryRow(ctx, "SELECT count(*) FROM companies WHERE id=$1 OR legal_name=$2",
@@ -282,6 +287,19 @@ func inspectDB(ctx context.Context, db reader) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return state, nil
+}
+
+func checkLocalFiscalPreflightIdentities(ctx context.Context, db reader) error {
+	var unexpected, active, overlongLease int
+	err := db.QueryRow(ctx, "SELECT "+
+		"count(*) FILTER (WHERE owner_name !~ '^local-preflight-[0-9a-f]{24}$' OR kind <> 'local_preflight' OR revoked_at IS NOT NULL), "+
+		"count(*) FILTER (WHERE active_until > now()), "+
+		"count(*) FILTER (WHERE active_until > now() + interval '5 minutes') "+
+		"FROM fiscal_worker_identities").Scan(&unexpected, &active, &overlongLease)
+	if err != nil || unexpected != 0 || active > 1 || overlongLease != 0 {
+		return preconditionFailure("technical-identity")
+	}
+	return nil
 }
 
 func checkDatabase(ctx context.Context, db reader) error {

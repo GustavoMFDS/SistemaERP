@@ -47,7 +47,11 @@ independente do artefato antes de qualquer uso físico.
   válido `00000000000272` para o bootstrap normal. Em ambos os casos exige banco
   local com TLS `verify-full`, schema atual, único administrador inicial e suas
   memberships padrão, papel PostgreSQL sem privilégios elevados e todas as
-  tabelas operacionais vazias. Cada transição revalida a identidade e o estado.
+  tabelas comerciais/fiscais vazias. A única exceção global é a identidade
+  técnica local `local-preflight-<24 hex>` que o serviço ativo cria para
+  diagnóstico não fiscal: no máximo uma lease ativa, sem revogação e limitada
+  a cinco minutos. Outras identidades técnicas ou linhas operacionais recusam
+  a fixture. Cada transição revalida a identidade e o estado.
   Senhas seguem por stdin; Apply exige opt-in e confirmação literal.
 - Fixture hospedada verifica idempotência concorrente, recusa fora de
   `APP_ENV=homologation`, suspensão/reativação/revogação e isolamento/RBAC por

@@ -97,7 +97,7 @@ function Invoke-Fixture([string]$Action,[bool]$Apply=$false,[string]$AppEnv='hom
 $plan=Invoke-Fixture -Action 'plan'
 if ($plan.ExitCode -ne 0 -or $plan.Error -or
     $plan.Output -cne 'PLAN: two-company synthetic fixture is ready for homologation; no records changed.') {
-	if ($plan.Output -match '^CI-DIAGNOSTIC: (database-role|schema-version|role-permissions|fixture-query|base-company|bootstrap-admin|bootstrap-memberships|operational-data(?:-[a-z_]+)?|fixture-conflict|refused)$') {
+	if ($plan.Output -match '^CI-DIAGNOSTIC: (database-role|schema-version|role-permissions|fixture-query|technical-identity|base-company|bootstrap-admin|bootstrap-memberships|operational-data(?:-[a-z_]+)?|fixture-conflict|refused)$') {
 		Write-Output $plan.Output
 	} else {
 		Write-Output 'CI-DIAGNOSTIC: unexpected-output'
