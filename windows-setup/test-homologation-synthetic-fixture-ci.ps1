@@ -7,6 +7,11 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+foreach($name in @([Environment]::GetEnvironmentVariables().Keys)){
+    if(([string]$name).StartsWith('PG',[StringComparison]::OrdinalIgnoreCase)){
+        Remove-Item -LiteralPath ('Env:'+ [string]$name) -ErrorAction SilentlyContinue
+    }
+}
 if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'Este teste altera somente a instalacao PostgreSQL efemera do runner Windows hospedado.'
 }
@@ -45,7 +50,7 @@ $confirmation='I CONFIRM HOMOLOGATION FIXTURE'
 $expectedPrefix='PASS: synthetic fixture membership B is '
 $utf8=[Text.UTF8Encoding]::new($false,$true)
 
-function Start-FixtureProcess([string]$Action,[bool]$Apply,[string]$AppEnv,[byte[]]$InputBytes=$null) {
+function Start-FixtureProcess([string]$Action,[bool]$Apply,[string]$AppEnv,[byte[]]$InputBytes=$null,[hashtable]$PostgresOverrides=@{}) {
     $info=[Diagnostics.ProcessStartInfo]::new()
     $info.FileName=$exe
     $info.Arguments='--database-url-file "'+$db.Replace('"','')+'" --action '+$Action
@@ -56,9 +61,15 @@ function Start-FixtureProcess([string]$Action,[bool]$Apply,[string]$AppEnv,[byte
     $info.RedirectStandardInput=$true
     $info.RedirectStandardOutput=$true
     $info.RedirectStandardError=$true
+    foreach($name in @($info.EnvironmentVariables.Keys)){
+        if(([string]$name).StartsWith('PG',[StringComparison]::OrdinalIgnoreCase)){
+            [void]$info.EnvironmentVariables.Remove([string]$name)
+        }
+    }
     $info.EnvironmentVariables['APP_ENV']=$AppEnv
     $info.EnvironmentVariables['ESTERIUM_HOMOLOGATION_FIXTURES']='1'
     $info.EnvironmentVariables['ESTERIUM_HOMOLOGATION_DISPOSABLE_CI']='1'
+    foreach($name in $PostgresOverrides.Keys){$info.EnvironmentVariables[[string]$name]=[string]$PostgresOverrides[$name]}
     if ($Action -eq 'plan') { $info.Arguments+=' --ci-diagnostics' }
     $process=[Diagnostics.Process]::Start($info)
     if ($null -eq $process) { throw 'Nao foi possivel iniciar o provisionador assinado.' }
@@ -89,9 +100,29 @@ function Complete-FixtureProcess($Started) {
     return $result
 }
 
-function Invoke-Fixture([string]$Action,[bool]$Apply=$false,[string]$AppEnv='homologation',[byte[]]$InputBytes=$null) {
-    $started=Start-FixtureProcess -Action $Action -Apply $Apply -AppEnv $AppEnv -InputBytes $InputBytes
+function Invoke-Fixture([string]$Action,[bool]$Apply=$false,[string]$AppEnv='homologation',[byte[]]$InputBytes=$null,[hashtable]$PostgresOverrides=@{}) {
+    $started=Start-FixtureProcess -Action $Action -Apply $Apply -AppEnv $AppEnv -InputBytes $InputBytes -PostgresOverrides $PostgresOverrides
     return Complete-FixtureProcess $started
+}
+
+function Invoke-ApplicationWriteLockIntegrationTest {
+    $backend=Join-Path $PSScriptRoot '..\backend'
+    $oldURLFile=$env:ESTERIUM_HOMOLOGATION_DATABASE_URL_FILE
+    $oldDisposable=$env:ESTERIUM_HOMOLOGATION_DISPOSABLE_CI
+    try{
+        $env:ESTERIUM_HOMOLOGATION_DATABASE_URL_FILE=$db
+        $env:ESTERIUM_HOMOLOGATION_DISPOSABLE_CI='1'
+        Push-Location $backend
+        try{
+            & go test -tags=integration ./internal/homologation -run '^TestFixtureWriteLockBlocksApplicationDML$' -count=1
+            if($LASTEXITCODE -ne 0){throw 'Application DML concurrency gate failed.'}
+        } finally { Pop-Location }
+    } finally {
+        if($null -eq $oldURLFile){Remove-Item Env:ESTERIUM_HOMOLOGATION_DATABASE_URL_FILE -ErrorAction SilentlyContinue}
+        else{$env:ESTERIUM_HOMOLOGATION_DATABASE_URL_FILE=$oldURLFile}
+        if($null -eq $oldDisposable){Remove-Item Env:ESTERIUM_HOMOLOGATION_DISPOSABLE_CI -ErrorAction SilentlyContinue}
+        else{$env:ESTERIUM_HOMOLOGATION_DISPOSABLE_CI=$oldDisposable}
+    }
 }
 
 $plan=Invoke-Fixture -Action 'plan'
@@ -112,6 +143,19 @@ if ($negative.ExitCode -eq 0 -or $negative.Output -or
     throw 'A guarda de ambiente aceitou uma tentativa com APP_ENV production.'
 }
 Write-Output 'PASS: operacao foi recusada fora de APP_ENV homologation.'
+
+foreach($override in @(
+    @{PGHOST='192.0.2.10'},
+    @{PGSSLMODE='disable'},
+    @{PGSSLROOTCERT='C:\untrusted\postgres-ca.crt'}
+)){
+    $blocked=Invoke-Fixture -Action 'plan' -PostgresOverrides $override
+    if($blocked.ExitCode -eq 0 -or $blocked.Output -cne 'CI-DIAGNOSTIC: refused' -or
+       $blocked.Error -cne 'FAIL: homologation fixture operation refused; no secret or database detail was emitted.'){
+        throw 'An inherited PostgreSQL host or TLS override reached the provisioner.'
+    }
+}
+Write-Output 'PASS: inherited PGHOST, PGSSLMODE and PGSSLROOTCERT overrides were refused before connection.'
 
 $sharedPassword='Lab-Shared-'+[Guid]::NewGuid().ToString('N')+'-A9!'
 $firstPassword='Lab-First-'+[Guid]::NewGuid().ToString('N')+'-B8!'
@@ -160,11 +204,11 @@ $check=Invoke-Fixture -Action 'plan'
 if ($check.ExitCode -ne 0 -or $check.Output -cne 'PLAN: synthetic fixture membership B is active; no records changed.') {
     throw 'Inspecao pos-provisionamento falhou em memberships, papeis, estoque ou isolamento.'
 }
+Invoke-ApplicationWriteLockIntegrationTest
+Write-Output 'PASS: normal app-role DML waited for fixture table locks and resumed only after Apply validation released them.'
 
 foreach($transition in @(
     @{Action='suspend';Expected='suspended'},
-    @{Action='activate';Expected='active'},
-    @{Action='revoke';Expected='revoked'},
     @{Action='activate';Expected='active'}
 )){
     $changed=Invoke-Fixture -Action $transition.Action -Apply $true
@@ -176,4 +220,4 @@ foreach($transition in @(
         throw ('Estado apos transicao divergiu: '+$transition.Action)
     }
 }
-Write-Output 'PASS: suspend, activate, revoke e reativacao mantiveram a Empresa A e restauraram acesso sintetico.'
+Write-Output 'PASS: suspend -> activate manteve a Empresa A e restaurou o vinculo suspenso.'

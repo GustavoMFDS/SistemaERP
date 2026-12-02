@@ -25,15 +25,28 @@ func inspectFixture(ctx context.Context, db reader, fixture fixtureIDs) (Snapsho
 	var companyALegalName, companyATradeName, companyACNPJ string
 	if err := db.QueryRow(ctx, "SELECT legal_name, COALESCE(trade_name,''), cnpj FROM companies WHERE id=$1", companyA).
 		Scan(&companyALegalName, &companyATradeName, &companyACNPJ); err != nil ||
-		!isAllowedHomologationBaseCompany(companyALegalName, companyATradeName, companyACNPJ) {
+		homologationBaseProfile(companyALegalName, companyATradeName, companyACNPJ) == "" {
 		return Snapshot{}, ErrFixtureConflict
 	}
+	baseProfile := homologationBaseProfile(companyALegalName, companyATradeName, companyACNPJ)
 	var activeAdmin bool
 	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id JOIN user_tenant_roles utr ON utr.user_id=ut.user_id AND utr.tenant_id=ut.tenant_id JOIN roles r ON r.id=utr.role_id WHERE ut.tenant_id=$1 AND ut.active AND u.active AND r.name='admin')", companyA).Scan(&activeAdmin); err != nil || !activeAdmin {
 		return Snapshot{}, ErrFixtureConflict
 	}
+	if baseProfile == baseProfileLegacyLab {
+		var identifiedLegacyAdmin bool
+		if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id JOIN user_tenant_roles utr ON utr.user_id=ut.user_id AND utr.tenant_id=ut.tenant_id JOIN roles r ON r.id=utr.role_id WHERE ut.tenant_id=$1 AND ut.active AND u.active AND u.email=$2 AND r.name='admin')", companyA, legacyLabAdminEmail).Scan(&identifiedLegacyAdmin); err != nil || !identifiedLegacyAdmin {
+			return Snapshot{}, ErrFixtureConflict
+		}
+	}
 	if err := expectCount(ctx, db, 1, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND action='homologation.synthetic.provision' AND resource_type='homologation_fixture' AND resource_id=$1", fixture.companyB); err != nil {
 		return Snapshot{}, err
+	}
+	if baseProfile == baseProfileLegacyLab {
+		if err := expectCount(ctx, db, 1, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND action='homologation.synthetic.base.adopt' AND resource_type='homologation_base_company' AND resource_id=$1 AND metadata->>'fixture_key'=$2 AND metadata->>'fixture_company_id'=$3 AND metadata->>'base_identity_profile'=$4",
+			companyA, FixtureKey, fixture.companyB, baseProfileLegacyLab); err != nil {
+			return Snapshot{}, err
+		}
 	}
 	if err := expectCount(ctx, db, 1, "SELECT count(*) FROM users WHERE id=$1 AND email='homologation.shared@esterium.invalid' AND username='homologation.shared' AND name='Usuário Sintético Compartilhado' AND active", fixture.sharedUser); err != nil {
 		return Snapshot{}, err
@@ -161,11 +174,10 @@ func ChangeMembership(ctx context.Context, pool *pgxpool.Pool, action Action) (S
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7316642048912754301)"); err != nil {
 		return Snapshot{}, ErrUnsafeState
 	}
-	fixture := ids()
-	state, err := inspectDB(ctx, tx)
-	if err != nil || state.Membership == StateNotProvisioned {
-		return Snapshot{}, ErrFixtureConflict
+	if err := lockFixtureTables(ctx, tx); err != nil {
+		return Snapshot{}, err
 	}
+	fixture := ids()
 	if err := tx.QueryRow(ctx, "SELECT id FROM companies WHERE id=$1 FOR UPDATE", fixture.companyB).Scan(new(string)); err != nil {
 		return Snapshot{}, ErrFixtureConflict
 	}
@@ -174,11 +186,15 @@ func ChangeMembership(ctx context.Context, pool *pgxpool.Pool, action Action) (S
 		fixture.companyB, fixture.sharedUser).Scan(&openCash); err != nil {
 		return Snapshot{}, ErrUnsafeState
 	}
-	if openCash && (action == ActionSuspend || action == ActionRevoke) {
-		return Snapshot{}, ErrOpenCash
+	if err := validateCashSessionBeforeMembershipChange(action, openCash); err != nil {
+		return Snapshot{}, err
 	}
-	if action == ActionSuspend && state.Membership == StateRevoked {
+	state, err := inspectDB(ctx, tx)
+	if err != nil || state.Membership == StateNotProvisioned {
 		return Snapshot{}, ErrFixtureConflict
+	}
+	if err := validateMembershipTransition(action, state.Membership); err != nil {
+		return Snapshot{}, err
 	}
 	if action == ActionSuspend && state.Membership == StateActive {
 		if err := recordMembershipAudit(ctx, tx, fixture, action); err != nil {
@@ -203,12 +219,6 @@ func ChangeMembership(ctx context.Context, pool *pgxpool.Pool, action Action) (S
 		if _, err := tx.Exec(ctx, "UPDATE user_tenants SET active=true WHERE user_id=$1 AND tenant_id=$2", fixture.sharedUser, fixture.companyB); err != nil {
 			return Snapshot{}, ErrFixtureConflict
 		}
-		if state.Membership == StateRevoked {
-			tag, err := tx.Exec(ctx, "INSERT INTO user_tenant_roles(user_id,tenant_id,role_id) SELECT $1,$2,id FROM roles WHERE name='cashier'", fixture.sharedUser, fixture.companyB)
-			if err != nil || tag.RowsAffected() != 1 {
-				return Snapshot{}, ErrFixtureConflict
-			}
-		}
 		if err := recordMembershipAudit(ctx, tx, fixture, action); err != nil {
 			return Snapshot{}, ErrFixtureConflict
 		}
@@ -221,6 +231,23 @@ func ChangeMembership(ctx context.Context, pool *pgxpool.Pool, action Action) (S
 		return Snapshot{}, ErrCommitUnconfirmed
 	}
 	return next, nil
+}
+
+func validateMembershipTransition(action Action, state MembershipState) error {
+	if action == ActionActivate && state == StateRevoked {
+		return ErrMembershipRevoked
+	}
+	if action == ActionSuspend && state == StateRevoked {
+		return ErrFixtureConflict
+	}
+	return nil
+}
+
+func validateCashSessionBeforeMembershipChange(action Action, openCash bool) error {
+	if openCash && (action == ActionSuspend || action == ActionRevoke) {
+		return ErrOpenCash
+	}
+	return nil
 }
 
 func recordMembershipAudit(ctx context.Context, tx pgx.Tx, fixture fixtureIDs, action Action) error {

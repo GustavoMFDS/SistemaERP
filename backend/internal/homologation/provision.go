@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -21,7 +24,17 @@ const (
 	placeholderCNPJ      = "00000000000000"
 	homologationBaseName = "Esterium Homologation Synthetic Company [SYNTHETIC-2CO-BASE-01]"
 	homologationBaseCNPJ = "00000000000272"
+	legacyLabLegalName   = "Esterium Final Laboratorio Ltda"
+	legacyLabTradeName   = "Esterium Final"
+	legacyLabCNPJ        = "00000000000191"
+	legacyLabAdminEmail  = "final-admin@esterium.invalid"
 	syntheticCNPJ        = "99999999999999"
+)
+
+const (
+	baseProfilePlaceholder = "bootstrap-placeholder"
+	baseProfileSynthetic   = "synthetic-2co-base-01"
+	baseProfileLegacyLab   = "legacy-lab-exact"
 )
 
 // Every tenant-owned operational table must be empty before provisioning and
@@ -49,6 +62,7 @@ var (
 	ErrFixtureConflict   = errors.New("homologation fixture state is indeterminate")
 	ErrInvalidCredential = errors.New("homologation fixture credentials are invalid")
 	ErrOpenCash          = errors.New("homologation fixture has an open cash session")
+	ErrMembershipRevoked = errors.New("homologation fixture membership revocation is terminal")
 	ErrCommitUnconfirmed = errors.New("homologation fixture transaction outcome is unconfirmed")
 )
 
@@ -84,6 +98,8 @@ func SanitizedDiagnosticCode(err error) string {
 		return "invalid-credential"
 	case errors.Is(err, ErrOpenCash):
 		return "open-cash"
+	case errors.Is(err, ErrMembershipRevoked):
+		return "membership-revoked"
 	case errors.Is(err, ErrCommitUnconfirmed):
 		return "commit-unconfirmed"
 	default:
@@ -170,19 +186,129 @@ func ValidateExecution(appEnv, optIn string, action Action, apply bool, confirma
 }
 
 func ValidateDatabaseURL(raw string, allowInsecureCI bool) (string, error) {
+	settings, err := parseDatabaseURL(raw, allowInsecureCI)
+	if err != nil {
+		return "", err
+	}
+	return settings.host, nil
+}
+
+type databaseURLSettings struct {
+	host, database, user, password, sslMode, sslRootCert string
+	port                                                 uint16
+}
+
+func parseDatabaseURL(raw string, allowInsecureCI bool) (databaseURLSettings, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u == nil || u.Scheme != "postgres" || u.User == nil || u.User.Username() == "" {
-		return "", ErrUnsafeState
+	if err != nil || u == nil || u.Scheme != "postgres" || u.Opaque != "" || u.Fragment != "" || u.RawFragment != "" ||
+		u.User == nil || u.User.Username() == "" || strings.Contains(u.Hostname(), ",") {
+		return databaseURLSettings{}, ErrUnsafeState
+	}
+	password, hasPassword := u.User.Password()
+	if !hasPassword || password == "" {
+		return databaseURLSettings{}, ErrUnsafeState
 	}
 	host := strings.ToLower(u.Hostname())
 	if host != "localhost" && host != "127.0.0.1" && host != "::1" {
-		return "", ErrUnsafeState
+		return databaseURLSettings{}, ErrUnsafeState
 	}
-	mode := u.Query().Get("sslmode")
-	if mode != "verify-full" && !(allowInsecureCI && mode == "disable") {
-		return "", ErrUnsafeState
+	portText := u.Port()
+	portNumber, err := strconv.ParseUint(portText, 10, 16)
+	if err != nil || portNumber == 0 {
+		return databaseURLSettings{}, ErrUnsafeState
 	}
-	return host, nil
+	database := strings.TrimPrefix(u.Path, "/")
+	if database == "" || strings.Contains(database, "/") || strings.ContainsAny(database, "\\\x00\r\n") || u.RawPath != "" {
+		return databaseURLSettings{}, ErrUnsafeState
+	}
+	for _, r := range database {
+		if !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') && r != '_' && r != '-' {
+			return databaseURLSettings{}, ErrUnsafeState
+		}
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return databaseURLSettings{}, ErrUnsafeState
+	}
+	for key, values := range query {
+		if len(values) != 1 || (key != "sslmode" && key != "sslrootcert") {
+			return databaseURLSettings{}, ErrUnsafeState
+		}
+	}
+	modeValues := query["sslmode"]
+	if len(modeValues) != 1 {
+		return databaseURLSettings{}, ErrUnsafeState
+	}
+	mode := modeValues[0]
+	rootValues := query["sslrootcert"]
+	rootCert := ""
+	if len(rootValues) == 1 {
+		rootCert = rootValues[0]
+	}
+	if mode == "verify-full" {
+		if rootCert == "" || rootCert == "system" {
+			return databaseURLSettings{}, ErrUnsafeState
+		}
+	} else if !(allowInsecureCI && mode == "disable" && rootCert == "") {
+		return databaseURLSettings{}, ErrUnsafeState
+	}
+	return databaseURLSettings{
+		host: host, database: database, user: u.User.Username(), password: password,
+		sslMode: mode, sslRootCert: rootCert, port: uint16(portNumber),
+	}, nil
+}
+
+// ValidatePostgresEnvironment rejects libpq-style ambient connection settings.
+// The provisioner accepts all effective connection identity and TLS settings
+// only from its protected, prevalidated URL file.
+func ValidatePostgresEnvironment(environment []string) error {
+	for _, entry := range environment {
+		name, value, ok := strings.Cut(entry, "=")
+		if ok && value != "" && strings.HasPrefix(strings.ToUpper(name), "PG") {
+			return ErrUnsafeState
+		}
+	}
+	return nil
+}
+
+// ParsePoolConfig validates both the protected URL and pgx's effective parsed
+// connection. It prevents URL aliases, inherited PG* environment values,
+// duplicate query parameters, multi-host fallbacks, and TLS downgrades.
+func ParsePoolConfig(raw string, allowInsecureCI bool) (*pgxpool.Config, error) {
+	if err := ValidatePostgresEnvironment(os.Environ()); err != nil {
+		return nil, err
+	}
+	settings, err := parseDatabaseURL(raw, allowInsecureCI)
+	if err != nil {
+		return nil, err
+	}
+	config, err := pgxpool.ParseConfig(raw)
+	if err != nil || validateEffectivePoolConfig(settings, config) != nil {
+		return nil, ErrUnsafeState
+	}
+	return config, nil
+}
+
+func validateEffectivePoolConfig(settings databaseURLSettings, config *pgxpool.Config) error {
+	if config == nil || config.ConnConfig == nil {
+		return ErrUnsafeState
+	}
+	conn := config.ConnConfig
+	if strings.ToLower(conn.Host) != settings.host || conn.Port != settings.port ||
+		conn.Database != settings.database || conn.User != settings.user || conn.Password != settings.password ||
+		len(conn.Fallbacks) != 0 {
+		return ErrUnsafeState
+	}
+	if settings.sslMode == "disable" {
+		if conn.TLSConfig != nil {
+			return ErrUnsafeState
+		}
+		return nil
+	}
+	if conn.TLSConfig == nil || conn.TLSConfig.InsecureSkipVerify || conn.TLSConfig.ServerName != settings.host || conn.TLSConfig.RootCAs == nil {
+		return ErrUnsafeState
+	}
+	return nil
 }
 
 func ValidatePasswords(shared, first []byte) error {
@@ -230,6 +356,9 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, sharedPassword, firstPas
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7316642048912754301)"); err != nil {
 		return Snapshot{}, false, ErrUnsafeState
+	}
+	if err := lockFixtureTables(ctx, tx); err != nil {
+		return Snapshot{}, false, err
 	}
 	state, err := inspectDB(ctx, tx)
 	if err != nil {
@@ -327,6 +456,38 @@ func checkDatabase(ctx context.Context, db reader) error {
 	return nil
 }
 
+var fixtureTransactionTables = func() []string {
+	tables := append([]string(nil), tenantDataTables...)
+	tables = append(tables, "audit_logs", "companies", "fiscal_worker_identities", "permissions", "role_permissions", "roles", "schema_migrations", "user_roles", "user_tenant_roles", "user_tenants", "users")
+	sort.Strings(tables)
+	unique := tables[:0]
+	for _, table := range tables {
+		if len(unique) == 0 || unique[len(unique)-1] != table {
+			unique = append(unique, table)
+		}
+	}
+	return unique
+}()
+
+// lockFixtureTables blocks ordinary application INSERT/UPDATE/DELETE while a
+// fixture validation or mutation is in flight. The sorted SHARE locks conflict
+// with PostgreSQL's ROW EXCLUSIVE DML locks; a bounded wait fails closed.
+func lockFixtureTables(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '5s'"); err != nil {
+		return ErrUnsafeState
+	}
+	if _, err := tx.Exec(ctx, "SET LOCAL search_path TO public"); err != nil {
+		return ErrUnsafeState
+	}
+	for _, table := range fixtureTransactionTables {
+		identifier := pgx.Identifier{"public", table}.Sanitize()
+		if _, err := tx.Exec(ctx, "LOCK TABLE "+identifier+" IN SHARE MODE"); err != nil {
+			return ErrUnsafeState
+		}
+	}
+	return nil
+}
+
 func checkInitialDatabase(ctx context.Context, db reader, fixture fixtureIDs) error {
 	var companyCount int
 	if err := db.QueryRow(ctx, "SELECT count(*) FROM companies").Scan(&companyCount); err != nil || companyCount != 1 {
@@ -335,12 +496,18 @@ func checkInitialDatabase(ctx context.Context, db reader, fixture fixtureIDs) er
 	var companyID, legalName, tradeName, cnpj string
 	if err := db.QueryRow(ctx, "SELECT id::text, legal_name, COALESCE(trade_name,''), cnpj FROM companies ORDER BY created_at, id LIMIT 1").
 		Scan(&companyID, &legalName, &tradeName, &cnpj); err != nil ||
-		companyID == fixture.companyB || !isAllowedHomologationBaseCompany(legalName, tradeName, cnpj) {
+		companyID == fixture.companyB || homologationBaseProfile(legalName, tradeName, cnpj) == "" {
 		return preconditionFailure("base-company")
 	}
 	var activeAdmin bool
 	if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id JOIN user_tenant_roles utr ON utr.user_id=ut.user_id AND utr.tenant_id=ut.tenant_id JOIN roles r ON r.id=utr.role_id WHERE ut.tenant_id=$1 AND ut.active AND u.active AND r.name='admin')", companyID).Scan(&activeAdmin); err != nil || !activeAdmin {
 		return preconditionFailure("bootstrap-admin")
+	}
+	if homologationBaseProfile(legalName, tradeName, cnpj) == baseProfileLegacyLab {
+		var identifiedLegacyAdmin bool
+		if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id JOIN user_tenant_roles utr ON utr.user_id=ut.user_id AND utr.tenant_id=ut.tenant_id JOIN roles r ON r.id=utr.role_id WHERE ut.tenant_id=$1 AND ut.active AND u.active AND u.email=$2 AND r.name='admin')", companyID, legacyLabAdminEmail).Scan(&identifiedLegacyAdmin); err != nil || !identifiedLegacyAdmin {
+			return preconditionFailure("bootstrap-admin")
+		}
 	}
 	var users, memberships, scopedRoles, legacyRoles int
 	if err := db.QueryRow(ctx, "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM user_tenants), (SELECT count(*) FROM user_tenant_roles), (SELECT count(*) FROM user_roles)").
@@ -399,15 +566,30 @@ func ensureTenantTablesEmpty(ctx context.Context, db reader, allowed map[string]
 }
 
 func isAllowedHomologationBaseCompany(legalName, tradeName, cnpj string) bool {
-	placeholder := legalName == "Empresa Padrão" && tradeName == "Empresa Padrão" && cnpj == placeholderCNPJ
-	syntheticLab := legalName == homologationBaseName && tradeName == homologationBaseName && cnpj == homologationBaseCNPJ
-	return placeholder || syntheticLab
+	return homologationBaseProfile(legalName, tradeName, cnpj) != ""
+}
+
+func homologationBaseProfile(legalName, tradeName, cnpj string) string {
+	switch {
+	case legalName == "Empresa Padrão" && tradeName == "Empresa Padrão" && cnpj == placeholderCNPJ:
+		return baseProfilePlaceholder
+	case legalName == homologationBaseName && tradeName == homologationBaseName && cnpj == homologationBaseCNPJ:
+		return baseProfileSynthetic
+	case legalName == legacyLabLegalName && tradeName == legacyLabTradeName && cnpj == legacyLabCNPJ:
+		return baseProfileLegacyLab
+	default:
+		return ""
+	}
 }
 
 func createFixture(ctx context.Context, tx pgx.Tx, sharedHash, firstHash []byte) error {
 	fixture := ids()
-	var companyA string
-	if err := tx.QueryRow(ctx, "SELECT id::text FROM companies ORDER BY created_at, id LIMIT 1 FOR UPDATE").Scan(&companyA); err != nil {
+	var companyA, legalName, tradeName, cnpj string
+	if err := tx.QueryRow(ctx, "SELECT id::text, legal_name, COALESCE(trade_name,''), cnpj FROM companies ORDER BY created_at, id LIMIT 1 FOR UPDATE").Scan(&companyA, &legalName, &tradeName, &cnpj); err != nil {
+		return ErrUnsafeState
+	}
+	baseProfile := homologationBaseProfile(legalName, tradeName, cnpj)
+	if baseProfile == "" {
 		return ErrUnsafeState
 	}
 	companyName := "Esterium Homologation Synthetic Company [SYNTHETIC-2CO-01]"
@@ -435,6 +617,19 @@ func createFixture(ctx context.Context, tx pgx.Tx, sharedHash, firstHash []byte)
 	if err := addBusinessFixture(ctx, tx, fixture.companyB, fixture.sharedUser, fixture.categoryB, fixture.productB,
 		fixture.customerB, fixture.registerB, fixture.movementB, "B"); err != nil {
 		return err
+	}
+	if baseProfile == baseProfileLegacyLab {
+		if err := audit.New(nil, nil).RecordTx(ctx, tx, audit.Event{
+			TenantID: companyA, ActorUserID: fixture.sharedUser,
+			Action: "homologation.synthetic.base.adopt", ResourceType: "homologation_base_company",
+			ResourceID: companyA,
+			Metadata: map[string]any{
+				"fixture_key": FixtureKey, "fixture_company_id": fixture.companyB,
+				"base_identity_profile": baseProfile,
+			},
+		}); err != nil {
+			return ErrFixtureConflict
+		}
 	}
 	if err := audit.New(nil, nil).RecordTx(ctx, tx, audit.Event{
 		TenantID: fixture.companyB, ActorUserID: fixture.sharedUser,

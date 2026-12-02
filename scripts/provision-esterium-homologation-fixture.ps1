@@ -77,10 +77,44 @@ $activationReceiptPath=[IO.Path]::GetFullPath((Join-Path $env:ProgramData 'Ester
 if (-not (Test-Path -LiteralPath $activationReceiptPath -PathType Leaf)) {
     throw 'Recibo de instalacao local nao encontrado.'
 }
-$activationReceipt=Get-Content -LiteralPath $activationReceiptPath -Raw | ConvertFrom-Json
-if ($activationReceipt.fiscalEmissionApproved -ne $false) {
-    throw 'Provisionamento sintetico exige instalacao sem autorizacao fiscal.'
+$activationCursor=$activationReceiptPath
+while($activationCursor){
+    $receiptItem=Get-Item -LiteralPath $activationCursor -Force -ErrorAction Stop
+    if(($receiptItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Recibo de instalacao usa link/junction proibido.'}
+    $activationParent=Split-Path -Parent $activationCursor
+    if($activationParent -eq $activationCursor){break}
+    $activationCursor=$activationParent
 }
+$receiptAcl=Get-Acl -LiteralPath $activationReceiptPath
+$receiptOwner=$receiptAcl.Owner
+try{$receiptOwnerSid=([Security.Principal.NTAccount]::new($receiptOwner)).Translate([Security.Principal.SecurityIdentifier]).Value}
+catch{throw 'Proprietario do recibo de instalacao nao reconhecido.'}
+if($receiptOwnerSid -notin @('S-1-5-18','S-1-5-32-544')){throw 'Proprietario do recibo de instalacao nao aprovado.'}
+foreach($ace in $receiptAcl.Access){
+    if($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow){continue}
+    try{$receiptAceSid=$ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value}
+    catch{throw 'ACL do recibo de instalacao contem identidade nao reconhecida.'}
+    if($receiptAceSid -notin @('S-1-5-18','S-1-5-32-544')){throw 'ACL do recibo de instalacao permite leitor nao aprovado.'}
+}
+$activationReceipt=Get-Content -LiteralPath $activationReceiptPath -Raw | ConvertFrom-Json
+$expectedReceiptKeys=@('allowedOrigin','automaticStartupApproved','backupRestoreApproved','checkedUtc',
+    'erpService','firewallRule','fiscalEmissionApproved','garnetService','httpsPort','kind','listenAddress',
+    'postgresService','releaseManifestSHA256','schemaVersion','shortcut','trustedRemoteAddress') | Sort-Object
+$actualReceiptKeys=@($activationReceipt.PSObject.Properties.Name | Sort-Object)
+$receiptKeyDiff=@(Compare-Object $expectedReceiptKeys $actualReceiptKeys)
+if($receiptKeyDiff.Count -ne 0 -or $activationReceipt.kind -cne 'ESTERIUM_LOCAL_INSTALL_ACTIVATION' -or
+   [int]$activationReceipt.schemaVersion -ne 1 -or
+   [string]$activationReceipt.releaseManifestSHA256 -cne $ApprovedManifestSHA256.ToUpperInvariant() -or
+   [string]$activationReceipt.erpService -cne 'EsteriumERP' -or
+   $activationReceipt.automaticStartupApproved -ne $true -or
+   $activationReceipt.backupRestoreApproved -ne $false -or
+   $activationReceipt.fiscalEmissionApproved -ne $false -or
+   [string]::IsNullOrWhiteSpace([string]$activationReceipt.postgresService) -or
+   [string]::IsNullOrWhiteSpace([string]$activationReceipt.garnetService)) {
+    throw 'Recibo protegido nao comprova instalacao assinada e modo sintetico nao fiscal.'
+}
+$liveDependencyCheck=Join-Path $tools 'check-esterium-installed-dependencies.ps1'
+& $liveDependencyCheck -ApprovedManifestSHA256 $ApprovedManifestSHA256 -TrustedPublisherThumbprint $TrustedPublisherThumbprint | Out-Null
 $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Execute a ferramenta elevada para ler a configuracao protegida.'
@@ -100,6 +134,11 @@ function Invoke-FixtureCli([string]$SelectedAction,[bool]$Confirmed,[byte[]]$Inp
     $info.RedirectStandardInput=$true
     $info.RedirectStandardOutput=$true
     $info.RedirectStandardError=$true
+    foreach($name in @($info.EnvironmentVariables.Keys)){
+        if(([string]$name).StartsWith('PG',[StringComparison]::OrdinalIgnoreCase)){
+            [void]$info.EnvironmentVariables.Remove([string]$name)
+        }
+    }
     foreach($key in $childEnv.Keys){$info.EnvironmentVariables[$key]=$childEnv[$key]}
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $previousInputEncoding=[Console]::InputEncoding

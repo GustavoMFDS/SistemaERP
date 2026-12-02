@@ -78,7 +78,7 @@ func run() error {
 	}
 	if !ciAllowed {
 		rootCA := parsed.Query().Get("sslrootcert")
-		if rootCA == "" {
+		if rootCA == "" || !filepath.IsAbs(rootCA) {
 			return homologation.ErrUnsafeState
 		}
 		info, err := os.Lstat(rootCA)
@@ -86,7 +86,7 @@ func run() error {
 			return homologation.ErrUnsafeState
 		}
 	}
-	poolConfig, err := pgxpool.ParseConfig(string(databaseURL))
+	poolConfig, err := homologation.ParsePoolConfig(string(databaseURL), ciAllowed)
 	if err != nil {
 		return homologation.ErrUnsafeState
 	}
@@ -219,6 +219,8 @@ func failureLabel(err error) string {
 		return "FAIL: outcome not confirmed; preserve database and inspect before retry."
 	case errors.Is(err, homologation.ErrOpenCash):
 		return "FAIL: close the synthetic cash session before changing membership."
+	case errors.Is(err, homologation.ErrMembershipRevoked):
+		return "FAIL: revoked synthetic membership is terminal; no record was changed."
 	case errors.Is(err, homologation.ErrInvalidCredential):
 		return "FAIL: synthetic credentials were not accepted; no credentials or values were logged."
 	case errors.Is(err, homologation.ErrFixtureConflict):
