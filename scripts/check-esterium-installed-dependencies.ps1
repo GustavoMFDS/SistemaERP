@@ -49,7 +49,8 @@ $servicePid=[int]$service[0].ProcessId
 if ($servicePid -le 0) { throw 'The running ERP service process could not be identified.' }
 
 $serviceKey='HKLM:\SYSTEM\CurrentControlSet\Services\EsteriumERP'
-$registryEnvironment=@(Get-ItemPropertyValue -LiteralPath $serviceKey -Name Environment -ErrorAction Stop)
+$serviceConfig=Get-ItemProperty -LiteralPath $serviceKey -Name Environment -ErrorAction Stop
+$registryEnvironment=@($serviceConfig.Environment | ForEach-Object { [string]$_ })
 $allowedNames=@(
     'APP_ENV','FISCAL_PROVIDER','NFCE_SEFAZ_PRODUCTION_ENABLED','NFCE_SEFAZ_HOMOLOGATION_ENABLED',
     'HTTP_ADDR','CORS_ALLOWED_ORIGINS','APP_PUBLIC_URL','ESTERIUM_WEB_DIR','ESTERIUM_MIGRATIONS_DIR',
@@ -72,7 +73,7 @@ foreach($entry in $registryEnvironment){
 }
 foreach($name in @('APP_ENV','HTTP_ADDR','ESTERIUM_WEB_DIR','ESTERIUM_MIGRATIONS_DIR','DATABASE_URL_FILE','REDIS_URL_FILE','JWT_SECRET_FILE','METRICS_BEARER_TOKEN_FILE','REDIS_CA_CERT_FILE')){
     if(-not $environment.ContainsKey($name) -or [string]::IsNullOrWhiteSpace([string]$environment[$name])){
-        throw 'The protected service environment is missing a required dependency-check setting.'
+        throw ('The protected service environment is missing required dependency-check setting: '+$name+'.')
     }
 }
 if($environment['APP_ENV'] -cne 'prod' -or $environment['FISCAL_PROVIDER'] -cne 'disabled' -or
