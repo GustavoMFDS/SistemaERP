@@ -64,6 +64,14 @@ func SanitizedDiagnosticCode(err error) string {
 			"base-company", "bootstrap-admin", "bootstrap-memberships", "operational-data":
 			return string(failure)
 		default:
+			if strings.HasPrefix(string(failure), "operational-data:") {
+				table := strings.TrimPrefix(string(failure), "operational-data:")
+				for _, allowed := range tenantDataTables {
+					if table == allowed {
+						return "operational-data-" + allowed
+					}
+				}
+			}
 			return "precondition"
 		}
 	}
@@ -323,6 +331,10 @@ func checkInitialDatabase(ctx context.Context, db reader, fixture fixtureIDs) er
 		return preconditionFailure("bootstrap-memberships")
 	}
 	if err := ensureTenantTablesEmpty(ctx, db, nil); err != nil {
+		var failure preconditionFailure
+		if errors.As(err, &failure) && strings.HasPrefix(string(failure), "operational-data:") {
+			return failure
+		}
 		return preconditionFailure("operational-data")
 	}
 	var collisionCount int
@@ -349,6 +361,20 @@ func ensureTenantTablesEmpty(ctx context.Context, db reader, allowed map[string]
 	}
 	var hasRows bool
 	if err := db.QueryRow(ctx, "SELECT "+strings.Join(checks, " OR ")).Scan(&hasRows); err != nil || hasRows {
+		if err == nil && hasRows {
+			for _, table := range tenantDataTables {
+				if _, ok := allowed[table]; ok {
+					continue
+				}
+				var tableHasRows bool
+				if err := db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+" LIMIT 1)").Scan(&tableHasRows); err != nil {
+					return preconditionFailure("operational-data")
+				}
+				if tableHasRows {
+					return preconditionFailure("operational-data:" + table)
+				}
+			}
+		}
 		return ErrUnsafeState
 	}
 	return nil

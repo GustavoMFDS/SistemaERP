@@ -113,7 +113,9 @@ func TestSanitizedDiagnosticCodeIsBounded(t *testing.T) {
 		{name: "unsafe state remains generic", err: ErrUnsafeState, want: "refused"},
 		{name: "fixture conflict", err: ErrFixtureConflict, want: "fixture-conflict"},
 		{name: "base company", err: preconditionFailure("base-company"), want: "base-company"},
+		{name: "operational table name", err: preconditionFailure("operational-data:setup_step_reviews"), want: "operational-data-setup_step_reviews"},
 		{name: "unknown internal value", err: preconditionFailure("sensitive-value"), want: "precondition"},
+		{name: "unknown table name", err: preconditionFailure("operational-data:private_table"), want: "precondition"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := SanitizedDiagnosticCode(tt.err); got != tt.want {
