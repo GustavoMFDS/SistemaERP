@@ -105,7 +105,7 @@ function Invoke-Fixture([string]$Action,[bool]$Apply=$false,[string]$AppEnv='hom
     return Complete-FixtureProcess $started
 }
 
-function Invoke-ApplicationWriteLockIntegrationTest {
+function Invoke-FixtureConcurrencyAndPreservationIntegrationTests {
     $backend=Join-Path $PSScriptRoot '..\backend'
     $oldURLFile=$env:ESTERIUM_HOMOLOGATION_DATABASE_URL_FILE
     $oldDisposable=$env:ESTERIUM_HOMOLOGATION_DISPOSABLE_CI
@@ -114,7 +114,7 @@ function Invoke-ApplicationWriteLockIntegrationTest {
         $env:ESTERIUM_HOMOLOGATION_DISPOSABLE_CI='1'
         Push-Location $backend
         try{
-            & go test -tags=integration ./internal/homologation -run '^TestFixtureWriteLockBlocksApplicationDML$' -count=1
+            & go test -tags=integration ./internal/homologation -run '^TestFixture(WriteLockBlocksApplicationDML|RefusalPreservesCashAndSaleRows)$' -count=1
             if($LASTEXITCODE -ne 0){throw 'Application DML concurrency gate failed.'}
         } finally { Pop-Location }
     } finally {
@@ -204,8 +204,9 @@ $check=Invoke-Fixture -Action 'plan'
 if ($check.ExitCode -ne 0 -or $check.Output -cne 'PLAN: synthetic fixture membership B is active; no records changed.') {
     throw 'Inspecao pos-provisionamento falhou em memberships, papeis, estoque ou isolamento.'
 }
-Invoke-ApplicationWriteLockIntegrationTest
+Invoke-FixtureConcurrencyAndPreservationIntegrationTests
 Write-Output 'PASS: normal app-role DML waited for fixture table locks and resumed only after Apply validation released them.'
+Write-Output 'PASS: open cash blocked suspend/revoke; closed cash and synthetic sale were preserved when lifecycle was refused.'
 
 foreach($transition in @(
     @{Action='suspend';Expected='suspended'},
