@@ -43,6 +43,7 @@ try {
     Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-pg-tls-certgen.exe')
     Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-lan-tls-preflight.exe')
     Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-bootstrap-admin.exe')
+    Copy-Item -LiteralPath $server -Destination (Join-Path $toolsDir 'esterium-provision-homologation.exe')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'stage-esterium-postgres-backup-role.sql') -Destination (Join-Path $toolsDir 'stage-esterium-postgres-backup-role.sql')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../backend/seed/seed.prod.sql') -Destination (Join-Path $toolsDir 'seed.prod.sql')
     # Match the manifest's exhaustive curator, but never copy package secrets.
@@ -62,6 +63,7 @@ try {
         'check-esterium-windows-host.ps1',
         'unregister-esterium-windows-service.ps1',
         'check-esterium-local-dependencies.ps1',
+        'check-esterium-installed-dependencies.ps1',
         'check-esterium-lan-terminal.ps1',
         'plan-esterium-windows-upgrade.ps1',
         'plan-esterium-local-setup.ps1',
@@ -88,7 +90,8 @@ try {
         'finish-esterium-local-first-install.ps1',
         'install-esterium-local-complete.ps1',
         'apply-esterium-initial-schema.ps1',
-        'bootstrap-esterium-first-admin.ps1'
+        'bootstrap-esterium-first-admin.ps1',
+        'provision-esterium-homologation-fixture.ps1'
     )
     foreach ($tool in $required) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $tool) -Destination (Join-Path $toolsDir $tool)
@@ -136,7 +139,7 @@ try {
     # reject this fixture. Only approved publisher certificates may pass it.
     Write-Output 'STEP: ephemeral self-signed identity ready; system trust remains unchanged.'
     Write-Output 'STEP: signing disposable executables and all packaged scripts.'
-    $signTargets=@($server,(Join-Path $toolsDir 'esterium-migrate.exe'),(Join-Path $toolsDir 'esterium-pg-tls-certgen.exe'),(Join-Path $toolsDir 'esterium-lan-tls-preflight.exe'))
+    $signTargets=@($server,(Join-Path $toolsDir 'esterium-migrate.exe'),(Join-Path $toolsDir 'esterium-pg-tls-certgen.exe'),(Join-Path $toolsDir 'esterium-lan-tls-preflight.exe'),(Join-Path $toolsDir 'esterium-bootstrap-admin.exe'),(Join-Path $toolsDir 'esterium-provision-homologation.exe'))
     $signTargets+=@(Get-ChildItem -LiteralPath $toolsDir -File -Filter '*.ps1' | ForEach-Object { $_.FullName })
     foreach ($path in $signTargets) {
         Write-Output ('STEP: signing synthetic file ' + [IO.Path]::GetFileName($path))
