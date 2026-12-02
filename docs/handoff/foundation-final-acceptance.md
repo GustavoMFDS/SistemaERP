@@ -16,30 +16,31 @@
 | Commit funcional desta revisão | `5737cec07a64b1c5c3ff5deb50ce20e9911dfe69` |
 | Commit dos testes focais REV-02 | `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
 | Migrações SQL | Sem alterações; fixture exige schema 56 ou superior e mantém as migrations idênticas |
-| Head final publicado | PR #276 aponta para a branch candidata e contém este handoff; SHA exato fica nos metadados do PR |
-| CI geral hospedado | PASS — [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, evento `pull_request`, head `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
-| Gate Windows hospedado | PASS — [Windows Setup #539](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46946970360) no head `d5c0eb5b2e69535e6f6e540b805e8f951fa71d3c`; [#538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [run de PR](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612) também passaram no código/teste `64bfbf10`; opt-in independente skipped |
+| Head publicado | Branch existente do PR #276; SHA exato permanece nos metadados do PR. Este handoff é documental; código/testes focais seguem em `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
+| CI geral hospedado | PASS — [CI #46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun no head documental `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21 no código/teste `64bfbf10b14309dca511a2ced6d3495a49d2ce35` |
+| Gate Windows hospedado | PASS — [Windows Setup #543](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714663), 6 success/4 skipped por condições da PR, head `b7ee4e3ebe0912c52df523acc187d080223ce197`; [#539](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46946970360) também passou no head `d5c0eb5b2e69535e6f6e540b805e8f951fa71d3c`; [#538](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46940860718) e [run de PR](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726612) passaram no código/teste `64bfbf10` |
 | VM/VirtualBox e ERP existente | Não acessados nem modificados; nenhuma instalação local foi executada |
 | `main` | Intocada |
 
 O commit funcional parte da árvore do recurso já integrado ao Foundation. O PR #275
 está fechado/mergeado; seus hashes e artefatos são evidência histórica, não mídia
 para esta homologação. O CI geral #46941726464 passou 21/21 no head de código e
-testes `64bfbf10b14309dca511a2ced6d3495a49d2ce35`. O head documental #d5 e este
-commit do handoff não têm execução reportada de CI geral: `ci.yml` não declara
-`workflow_dispatch` (a tentativa manual respondeu HTTP 422), e não há check de
-CI geral no SHA documental atual. O Windows Setup manual #539
-passou no SHA exato #d5; #538 e o run de PR #46941726612 passaram no mesmo código
-e teste `64bfbf10`. O teste `unsigned-real-readonly-plan` e os opt-ins
-independentes ficaram `skipped` pelas condições/inputs; nenhum workflow foi
-alterado. O run #537, iniciado antes de incluir a integração REV-02, foi
-cancelado como supersedido e não conta como evidência. ZIP/EDB e os serviços
-PostgreSQL/Garnet rodaram somente em runners GitHub descartáveis; nenhuma VM ou
-instalação do usuário foi acessada. O Windows Setup filtra paths de código; o
-commit atual deste handoff altera somente documentação e não altera os paths
-avaliados pelo Windows Setup. A aprovação
-independente da mídia segue necessária antes de uso físico. A tentativa ZIP
-anterior continua registrada como falha sem causa estabelecida.
+testes `64bfbf10b14309dca511a2ced6d3495a49d2ce35`; o CI #46951714782 passou 21/21
+no head documental `b7ee4e3ebe0912c52df523acc187d080223ce197`. Na primeira tentativa
+desse último run, o job E2E 1 atingiu o timeout de 25 minutos durante a instalação
+das dependências do WebKit via Playwright e foi cancelado; o rerun somente dos jobs
+cancelados passou no mesmo SHA, incluindo instalação e execução E2E. O Windows Setup
+#543 também passou no SHA exato `b7ee4e3ebe0912c52df523acc187d080223ce197`, com seis
+jobs aplicáveis verdes e quatro opt-ins condicionais skipped. O #539 passou no SHA
+exato #d5; #538 e o run de PR #46941726612 passaram no código/teste `64bfbf10`.
+`unsigned-real-readonly-plan` e os opt-ins independentes ficaram `skipped` pelas
+condições/inputs; nenhum workflow foi alterado. O run #537, iniciado antes de incluir
+a integração REV-02, foi cancelado como supersedido e não conta como evidência.
+ZIP/EDB e os serviços PostgreSQL/Garnet rodaram somente em runners GitHub
+descartáveis; nenhuma VM ou instalação do usuário foi acessada. Este handoff muda
+somente documentação; aprovação independente da mídia segue necessária antes de
+uso físico. A tentativa ZIP anterior continua registrada como falha sem causa
+estabelecida.
 
 ## Gates locais deste candidato
 
@@ -54,7 +55,7 @@ anterior continua registrada como falha sem causa estabelecida.
 | Playwright e navegador instalado | PASS no laboratório Windows #539 para ZIP e EDB | `npm run test:e2e -- --list` local descobriu 238 casos/94 arquivos; suíte local não executada |
 | `test:assets` + `test:brand` | PASS | Ícones/manifesto e metadados compilados conferidos |
 | Parser PowerShell + `git diff --check` + gofmt | PASS | Sintaxe/whitespace; não equivale a assinatura ou Apply |
-| CI geral no código/testes do candidato | PASS — [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, `pull_request`, SHA `64bfbf10b14309dca511a2ced6d3495a49d2ce35` | #d5 e este commit são apenas handoff documental; não geraram CI geral. `workflow_dispatch` recebeu HTTP 422 pois `ci.yml` não declara esse evento. Nenhum workflow foi alterado |
+| CI geral no head documental e no código/testes | PASS — [CI #46951714782](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46951714782), 21/21 após rerun, `pull_request`, SHA `b7ee4e3ebe0912c52df523acc187d080223ce197`; [CI #46941726464](https://github.com/GustavoMFDS/SistemaERP/actions/runs/46941726464), 21/21, SHA `64bfbf10b14309dca511a2ced6d3495a49d2ce35` | Primeiro job E2E 1 foi cancelado pelo timeout de 25 min durante instalação WebKit; rerun de jobs cancelados passou. Nenhum workflow foi alterado |
 
 ## Resolução da revisão de aceite (#276)
 
