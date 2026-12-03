@@ -341,7 +341,7 @@ COMMIT;
 SELECT 'RESTORED_NOLOGIN';
 '@
     try {
-        $result = Invoke-ProtectedPsql $true $AdminBytes ($lockedPrefix + $undo.Replace('__OID__',$oid).Replace('__DIGEST__',$digest))
+        $result = Invoke-ProtectedPsql -Admin $true -AdminBytes $AdminBytes -Before ($lockedPrefix + $undo.Replace('__OID__',$oid).Replace('__DIGEST__',$digest)) -NewSecret $null -After '' -Passfile 'NUL'
         Assert-OnlyResult $result 'RESTORED_NOLOGIN'
         return $true
     } catch { return $false }

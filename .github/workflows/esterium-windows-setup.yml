@@ -500,6 +500,7 @@ jobs:
               'scripts/enable-esterium-backup-role.ps1',
               'scripts/test-esterium-backup-role-activation-ci.ps1',
               'scripts/test-esterium-backup-role-activation-acl.ps1',
+              'scripts/test-esterium-backup-role-rollback-contract.ps1',
               'scripts/test-esterium-upgrade-plan.ps1',
               'scripts/install-esterium-local-complete.ps1')) {
             $path = Join-Path $env:GITHUB_WORKSPACE $relative
@@ -510,6 +511,9 @@ jobs:
       - name: Test maintenance ACL compatibility without accessing PostgreSQL
         shell: powershell
         run: ./scripts/test-esterium-backup-role-activation-acl.ps1
+      - name: Test maintenance rollback contract without database access
+        shell: powershell
+        run: ./scripts/test-esterium-backup-role-rollback-contract.ps1
       - name: Install PostgreSQL ${{ matrix.postgres }}, browse, repair, and conservatively uninstall
         shell: pwsh
         timeout-minutes: 165
