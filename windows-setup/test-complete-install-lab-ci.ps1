@@ -580,6 +580,25 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     Wait-ERPReady $httpsPort 120
     & (Join-Path $env:ProgramFiles 'EsteriumERP\tools\check-esterium-installed-dependencies.ps1') `
         -ApprovedManifestSHA256 $manifestSHA256 -TrustedPublisherThumbprint $signerThumbprint
+    # Exercise the new maintenance source only on this disposable hosted runner.
+    # Separate temporary copies: do not modify the installed signed bundle.
+    $activationFixtureDir=Join-Path $tempRoot 'backup-role-activation-fixture'
+    if (Test-Path -LiteralPath $activationFixtureDir) { throw 'Unexpected activation fixture directory.' }
+    New-Item -ItemType Directory -Path $activationFixtureDir -ErrorAction Stop | Out-Null
+    foreach ($name in @('enable-esterium-backup-role.ps1','test-esterium-backup-role-activation-ci.ps1')) {
+        $from=Join-Path (Join-Path $repo 'scripts') $name
+        $to=Join-Path $activationFixtureDir $name
+        Copy-Item -LiteralPath $from -Destination $to
+        $sig=Set-AuthenticodeSignature -LiteralPath $to -Certificate $signer -HashAlgorithm SHA256
+        if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
+            $sig.SignerCertificate.Thumbprint -ine $signerThumbprint) {
+            throw 'Disposable activation fixture signature refused.'
+        }
+    }
+    $activationFixture=Join-Path $activationFixtureDir 'test-esterium-backup-role-activation-ci.ps1'
+    $activationMaintenance=Join-Path $activationFixtureDir 'enable-esterium-backup-role.ps1'
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File $activationFixture -MaintenanceScript $activationMaintenance -ApprovedManifestSHA256 $manifestSHA256 -TrustedPublisherThumbprint $signerThumbprint -PostgresPort $postgresPort
+    if($LASTEXITCODE -ne 0){throw 'Signed synthetic backup role activation fixture failed.'}
     # Reuse the already validated disposable Batch fixture against the actual
     # signed installation. Run Windows PowerShell to match the scheduler.
     $batchFixture=Join-Path $repo 'scripts\test-esterium-backup-real-batch-ci.ps1'
