@@ -244,6 +244,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/test-verified-external-backup.ps1
+          ./scripts/test-esterium-backup-runtime-policy.ps1
           ./scripts/test-esterium-smb-pilot-server.ps1
           ./scripts/test-esterium-smb-pilot-client.ps1
 

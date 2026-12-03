@@ -40,6 +40,8 @@ $grantedBatchRight=$false
 $createdRoot=$false
 $createdTask=$false
 $createdSignedDailyTask=$false
+$createdSignedCommissioningTask=$false
+$signedCommissioningTaskName='EsteriumERP-Backup-Commissioning'
 $secret=$null
 $secure=$null
 $failure=$null
@@ -199,7 +201,7 @@ try {
     $fixtureSettings=[ordered]@{
         PGHOST='localhost'; PGPORT='5432'; PGUSER='esterium_backup'; PGDATABASE='esterium'
         PGPASSFILE=$fixturePass; PGSSLROOTCERT=$fixtureCA; PostgresBin=$fixtureBin
-        BackupDir=$fixtureArchive; ExternalBackupDir='\\not-contacted.invalid\backup'; RetentionDays=14
+        BackupDir=$fixtureArchive; ExternalBackupDir='\\not-contacted\backup'; RetentionDays=14
     }
     [IO.File]::WriteAllText($fixtureConfig,($fixtureSettings|ConvertTo-Json -Compress))
     [IO.File]::WriteAllText($fixturePass,'synthetic-not-a-password')
@@ -220,7 +222,7 @@ try {
         $registration=Join-Path $PSScriptRoot 'register-esterium-backup-task.ps1'
         $plan=@(& $registration -ConfigFile $fixtureConfig -BackupAccountSid $sid -InstallDir (Join-Path $fixtureProgramFiles 'EsteriumERP')) -join ' '
         if($plan -notmatch 'dedicated local SID; Password logon; Limited run level; initially disabled' -or
-            $plan -notmatch 'actual registration and dedicated backup execution are not enabled'){
+            $plan -notmatch 'disabled commissioning task with no triggers'){
             throw 'Dedicated registration plan did not pass.'
         }
         if(Test-Path -LiteralPath $fixtureArchive){throw 'Plan created archive directory.'}
@@ -253,7 +255,7 @@ try {
         & $signedGate -BundleDir $install -ExpectedManifestSHA256 $ApprovedManifestSHA256 -ExpectedPublisherThumbprint $TrustedPublisherThumbprint|Out-Null
         $argsForProvision=@{
             PasswordFile=$fixturePass;RootCertificate=$fixtureCA
-            ExternalBackupDir='\\not-contacted.invalid\backup'
+            ExternalBackupDir='\\not-contacted\backup'
             PostgresBin=(Join-Path $env:ProgramFiles 'PostgreSQL\16\bin')
             BackupDir=$fixtureArchive;InstallDir=$install
             BackupAccountSid=$sid;ApprovedManifestSHA256=$ApprovedManifestSHA256
@@ -338,7 +340,7 @@ try {
     # The wrapper is admin-owned and read-only to the probe identity.
     # Only a sanitized result is writable by the fixture account.
     $body=@'
-param([string]$Sid,[string]$Runner,[string]$Result,[string]$Absent,[string]$PublishedConfig)
+param([string]$Sid,[string]$Runner,[string]$Result,[string]$Absent,[string]$PublishedConfig,[string]$SignedRunner)
 $ErrorActionPreference='Stop'
 $stage='identity'
 try {
@@ -369,6 +371,11 @@ try {
         throw 'Unexpected identity probe result.'
     }
     if (Test-Path -LiteralPath $Absent) { throw 'Probe created a configuration file.' }
+    $stage='runtime-missing-config'
+    $denied=$false
+    try { & $Runner -ConfigFile $Absent -BackupAccountSid $Sid | Out-Null }
+    catch { $denied=$_.Exception.Message -match 'configuration.*(missing|exist|found)' }
+    if(-not $denied -or (Test-Path -LiteralPath $Absent)){throw 'Dedicated runtime did not stop at missing configuration.'}
     # Prove READ succeeds and opening each protected file for WRITE fails.
     # OpenOrCreate/Delete are intentionally not used on protected inputs.
     $stage='protected-input'
@@ -422,7 +429,7 @@ try {
     [IO.File]::WriteAllText($status,'old')
     [IO.File]::WriteAllText($statusTemp,'new')
     $stage='archive-status-replace'
-    Move-Item -LiteralPath $statusTemp -Destination $status -Force
+    [IO.File]::Replace($statusTemp,$status,[NullString]::Value)
     if([IO.File]::ReadAllText($status) -cne 'new' -or [IO.File]::Exists($statusTemp)){throw 'Archive status replacement failed.'}
     $stage='archive-lock-open'
     $lock=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
@@ -472,7 +479,29 @@ public static class EsteriumFixtureArchiveDeleteProbe {
     $stage='archive-result'
     [IO.File]::WriteAllText(($Result+'.archive'),'PASS')
     $stage='published-input'
+    $stage='batch-smb-module'
+    $smbModule=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\Modules\SmbShare\SmbShare.psd1'
+    Import-Module -Name $smbModule -ErrorAction Stop
+    if(-not (Get-Command 'SmbShare\New-SmbMapping' -ErrorAction Stop).Parameters.ContainsKey('RequirePrivacy')){
+        throw 'Batch fixture has no encryption-enforcing SMB mapping API.'
+    }
+    # Enumerate local provider state only. This never opens a connection or mapping.
+    $stage='batch-smb-mapping-list'
+    SmbShare\Get-SmbMapping -ErrorAction Stop | Out-Null
+    $stage='batch-smb-native-list'
+    $nativeProbe=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Initialize-DedicatedBackupSmbProbe'},$true)
+    if(-not $nativeProbe){throw 'Missing native SMB probe.'}
+    . ([scriptblock]::Create($nativeProbe.Extent.Text))
+    Initialize-DedicatedBackupSmbProbe
+    [Esterium.BackupSmbProbe]::ListConnectedShares() | Out-Null
     if($PublishedConfig){
+        $stage='installed-signed-batch-token'
+        $nativePowerShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $check=@(& $nativePowerShell -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File $SignedRunner -ConfigFile $PublishedConfig -BackupAccountSid $Sid -CheckOnly -CheckRuntimeIdentity)
+        if($LASTEXITCODE -ne 0 -or ($check -join ' ') -notmatch '^PASS: dedicated runtime identity probe;'){
+            throw 'Installed AllSigned runner failed in the actual batch token.'
+        }
+        $stage='published-config-acl'
         $read=[IO.File]::Open($PublishedConfig,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
         try{if($read.Length -lt 1){throw 'Empty published configuration.'}}finally{$read.Dispose()}
         $denied=$false
@@ -508,7 +537,7 @@ public static class EsteriumFixtureArchiveDeleteProbe {
         '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$wrapper+'" -Sid "'+$sid+
         '" -Runner "'+$runner+'" -Result "'+$result+'" -Absent "'+$absent+'"')
     if($SignedInstalledProvisioning){
-        $action=New-ScheduledTaskAction -Execute $action.Execute -Argument ($action.Arguments+' -PublishedConfig "'+$publishedConfig+'"')
+        $action=New-ScheduledTaskAction -Execute $action.Execute -Argument ($action.Arguments+' -PublishedConfig "'+$publishedConfig+'" -SignedRunner "'+$signedRunner+'"')
     }
     $settings=New-ScheduledTaskSettingsSet -Disable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
     $identity=New-ScheduledTaskPrincipal -UserId ($env:COMPUTERNAME+'\'+$name) -LogonType Password -RunLevel Limited
@@ -538,8 +567,7 @@ public static class EsteriumBatchLogonDiagnostic {
 }
 "@
     # Independent registration-only fixture. Never enable or start this task.
-    # Exercise the installed signed runner when available; otherwise use the
-    # protected synthetic runner. Dedicated runtime remains hard-blocked.
+    # Exercise the installed signed registrar when available.
     $dailyRunner=$runner
     $dailyConfig=$fixtureConfig
     if($SignedInstalledProvisioning){
@@ -547,8 +575,7 @@ public static class EsteriumBatchLogonDiagnostic {
         $dailyConfig=$publishedConfig
         $commission=@(& $dailyRunner -ConfigFile $dailyConfig -BackupAccountSid $sid -CheckOnly -CheckArchiveDirectory)-join ' '
         if($commission -notmatch 'PASS: initial dedicated archive commissioning ACL'){throw 'Installed signed archive commissioning failed.'}
-        # Check the real installed registration entry point, not just the
-        # Scheduler API fixture. Production Apply is intentionally disabled.
+        # Exercise the real installed registration entry point.
         $installedRegistration=Join-Path $tools 'register-esterium-backup-task.ps1'
         $registrationArgs=@{
             ConfigFile=$dailyConfig;InstallDir=$install;BackupAccountSid=$sid
@@ -557,12 +584,12 @@ public static class EsteriumBatchLogonDiagnostic {
         }
         $plan=@(& $installedRegistration @registrationArgs)-join ' '
         if($plan -notmatch 'dedicated local SID; Password logon; Limited run level; initially disabled' -or
-            $plan -notmatch 'actual registration and dedicated backup execution are not enabled'){
+            $plan -notmatch 'disabled commissioning task with no triggers'){
             throw 'Installed registration PLAN failed.'
         }
         $denied=$false
         try{& $installedRegistration @registrationArgs -Apply|Out-Null}
-        catch{$denied=$_.Exception.Message -match 'Dedicated backup registration is plan-only'}
+        catch{$denied=$_.Exception.Message -match 'requires an explicit signed daily or commissioning mode'}
         if(-not $denied){throw 'Installed dedicated Apply did not fail closed.'}
         foreach($case in @(
             @{Field='BackupAccountSid';Value='S-1-5-18';Reason='explicit non-built-in local user SID'},
@@ -602,6 +629,16 @@ public static class EsteriumBatchLogonDiagnostic {
         if(-not $denied -or (Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue)){
             throw 'Signed daily registration accepted mismatched credential identity.'
         }
+        $wrongSecret=ConvertTo-SecureString ('Unused-'+[Guid]::NewGuid().ToString('N')+'-Aa1!') -AsPlainText -Force
+        try {
+            $bad=$registrationArgs.Clone()
+            $bad.BackupCredential=[PSCredential]::new(($env:COMPUTERNAME+'\'+$name),$wrongSecret)
+            $denied=$false
+            try{& $installedRegistration @bad|Out-Null}catch{$denied=$_.Exception.Message -match 'batch logon rejected'}
+            if(-not $denied -or (Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue)){
+                throw 'Signed daily registration accepted an invalid Batch credential.'
+            }
+        } finally { $wrongSecret.Dispose() }
         # No preexisting task is allowed; mark cleanup before invoking Apply
         # in case it creates the task but fails during the post-write readback.
         if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Signed daily fixture task already exists.'}
@@ -624,8 +661,35 @@ public static class EsteriumBatchLogonDiagnostic {
         Unregister-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -Confirm:$false -ErrorAction Stop
         if(Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -ErrorAction SilentlyContinue){throw 'Signed daily fixture remains.'}
         $createdSignedDailyTask=$false
-        $registrationArgs.Remove('BackupCredential')
         Write-Output 'PASS: signed create-only daily registration, false approval and credential refusal, repeat refusal, disabled and removed without execution.'
+        $denied=$false
+        try{& $installedRegistration @registrationArgs -RegisterDedicatedCommissioning | Out-Null}
+        catch{$denied=$_.Exception.Message -match 'exactly one registration mode'}
+        if(-not $denied -or (Get-ScheduledTask -TaskName $signedCommissioningTaskName -ErrorAction SilentlyContinue)){
+            throw 'Signed registration accepted ambiguous mode or created a task.'
+        }
+        $registrationArgs.Remove('RegisterDisabledDedicated')
+        if(Get-ScheduledTask -TaskName $signedCommissioningTaskName -ErrorAction SilentlyContinue){
+            throw 'Signed commissioning fixture task already exists.'
+        }
+        $createdSignedCommissioningTask=$true
+        $registration=@(& $installedRegistration @registrationArgs -RegisterDedicatedCommissioning)-join ' '
+        if($registration -notmatch 'commissioning task created DISABLED, with no triggers'){
+            throw 'Signed commissioning registration did not pass.'
+        }
+        $commissioning=Get-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -ErrorAction Stop
+        $commissioningXml=Export-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -ErrorAction Stop
+        $expectedAction='-NoProfile -NonInteractive -ExecutionPolicy AllSigned -File "'+$dailyRunner+'" -ConfigFile "'+$dailyConfig+'" -BackupAccountSid "'+$sid+'"'
+        if($commissioning.State -ne 'Disabled' -or $commissioning.Settings.Enabled -or
+            -not $commissioning.Settings.AllowDemandStart -or @($commissioning.Triggers | Where-Object { $null -ne $_ }).Count -ne 0 -or
+            $commissioning.Actions[0].Arguments -cne $expectedAction -or $commissioningXml.Contains($secret)){
+            throw 'Signed commissioning definition is not isolated, disabled and free of credentials.'
+        }
+        Unregister-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+        if(Get-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -ErrorAction SilentlyContinue){throw 'Signed commissioning fixture remains.'}
+        $createdSignedCommissioningTask=$false
+        $registrationArgs.Remove('BackupCredential')
+        Write-Output 'PASS: signed disabled commissioning registration, no trigger, only approved action, conflicting modes refused.'
     }
     if(Get-ScheduledTask -TaskName $dailyTaskName -ErrorAction SilentlyContinue){throw 'Daily fixture task already exists.'}
     $dailyArguments='-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "'+$dailyRunner+'" -ConfigFile "'+$dailyConfig+'" -BackupAccountSid "'+$sid+'"'
@@ -714,12 +778,18 @@ public static class EsteriumBatchLogonDiagnostic {
         throw 'Unsafe batch result.'
     }
     $message=[IO.File]::ReadAllText($result)
-    if($message -cne 'PASS' -and $message -cnotmatch '^FAIL: stage=(identity|protected-input|archive-path|archive-create|archive-hash|archive-rename|archive-status-create|archive-status-replace|archive-lock-open|archive-lock-contention|archive-file-delete|archive-subdir-denial|archive-root-denial|archive-result|published-input|result) kind=(access-denied|io|policy|other) code=[0-9]{1,5}$'){
+    $knownStages = 'identity|runtime-missing-config|protected-input|archive-path|archive-create|archive-hash|' +
+        'archive-rename|archive-status-create|archive-status-replace|archive-lock-open|archive-lock-contention|' +
+        'archive-file-delete|archive-subdir-denial|archive-root-denial|archive-result|published-input|' +
+        'batch-smb-module|batch-smb-mapping-list|batch-smb-native-list|installed-signed-batch-token|' +
+        'published-config-acl|result'
+    if($message -cne 'PASS' -and $message -cnotmatch ('^FAIL: stage=('+ $knownStages +') kind=(access-denied|io|policy|other) code=[0-9]{1,5}$')){
         throw 'Invalid batch result format.'
     }
     if ($message -cne 'PASS' -or $info.LastTaskResult -ne 0 -or $state -ne 'Ready') {
         throw ('Real batch identity probe failed: '+$message+'; scheduler code '+$info.LastTaskResult)
     }
+    Write-Output 'PASS: local Batch token can enumerate Windows SMB provider state and sees the mandatory encryption option.'
     if (Test-Path -LiteralPath $absent) { throw 'Probe wrote a configuration file.' }
     $aclPath=$result+'.acl'
     if(-not (Test-Path -LiteralPath $aclPath -PathType Leaf)){throw 'Missing protected ACL result.'}
@@ -767,6 +837,16 @@ public static class EsteriumBatchLogonDiagnostic {
 } finally {
     $secret=$null
     if ($null -ne $secure) { $secure.Dispose() }
+    if($createdSignedCommissioningTask){
+        try{
+            $commissioning=Get-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+            if($commissioning){
+                if($commissioning.State -in @('Running','Queued')){Stop-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -ErrorAction Stop}
+                Unregister-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+            }
+            if(Get-ScheduledTask -TaskName $signedCommissioningTaskName -TaskPath '\' -ErrorAction SilentlyContinue){throw 'Signed commissioning fixture remains.'}
+        }catch{$failure='Signed commissioning fixture cleanup failed; discard runner.'}
+    }
     if($createdSignedDailyTask){
         try{
             $daily=Get-ScheduledTask -TaskName 'EsteriumERP-Backup' -TaskPath '\' -ErrorAction SilentlyContinue

@@ -119,8 +119,7 @@ try {
         $result = & icacls.exe $file '/inheritance:r' '/grant:r' '*S-1-5-20:R' '*S-1-5-18:F' '*S-1-5-32-544:F' 2>&1
         if ($LASTEXITCODE -ne 0) { throw "Synthetic ACL setup failed: $result" }
     }
-    # Dedicated account mode is deliberately preflight-only. Reject system and
-    # group SIDs, names, inline/UNC inputs and any attempted runtime execution.
+    # Reject system/group SIDs and runtime under an unapproved token.
     foreach ($badSid in @('S-1-5-18','S-1-5-19','S-1-5-32-544','Everyone','')) {
         $denied=$false
         try { & $runner -ConfigFile $configPath -BackupAccountSid $badSid -CheckOnly | Out-Null }
@@ -130,8 +129,8 @@ try {
     $fakeSid='S-1-5-21-123456789-123456789-123456789-12345'
     $denied=$false
     try { & $runner -ConfigFile $configPath -BackupAccountSid $fakeSid | Out-Null }
-    catch { $denied=$_.Exception.Message -match 'execution is not enabled' }
-    if (-not $denied) { throw 'Unreviewed dedicated runtime execution was not rejected.' }
+    catch { $denied=$_.Exception.Message -match 'differs from the approved backup SID' }
+    if (-not $denied) { throw 'Runtime did not refuse an unapproved effective SID before backup.' }
     $denied=$false
     try { & $runner -ConfigFile '\\not-contacted\backup\config.json' -BackupAccountSid $fakeSid -CheckOnly | Out-Null }
     catch { $denied=$_.Exception.Message -match 'canonical local drive paths' }
@@ -265,9 +264,11 @@ try {
         @{Args=@{BackupAccountSid='S-1-5-18'};Pattern='explicit non-built-in local user SID'},
         @{Args=@{BackupAccountSid='S-1-5-32-544'};Pattern='explicit non-built-in local user SID'},
         @{Args=@{BackupAccountSid='S-1-5-21-123456789-123456789-123456789-500'};Pattern='explicit non-built-in local user SID'},
-        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true};Pattern='registration is plan-only'},
-        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true;ApprovedManifestSHA256=('A'*64);TrustedPublisherThumbprint=('B'*40)};Pattern='registration is plan-only'},
-        @{Args=@{BackupAccountSid=$fakeSid;UnsignedDisposableCIFixture=$true};Pattern='registration is plan-only'},
+        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true};Pattern='requires an explicit signed daily or commissioning mode'},
+        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true;ApprovedManifestSHA256=('A'*64);TrustedPublisherThumbprint=('B'*40)};Pattern='requires an explicit signed daily or commissioning mode'},
+        @{Args=@{BackupAccountSid=$fakeSid;UnsignedDisposableCIFixture=$true};Pattern='requires an explicit signed daily or commissioning mode'},
+        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true;RegisterDedicatedCommissioning=$true};Pattern='requires Apply, a dedicated SID, an in-memory credential'},
+        @{Args=@{BackupAccountSid=$fakeSid;Apply=$true;RegisterDisabledDedicated=$true};Pattern='requires Apply, a dedicated SID, an in-memory credential'},
         @{Args=@{BackupAccountSid=$fakeSid;InstallDir='\\not-contacted\share'};Pattern='canonical local paths'}
     )
     foreach ($case in $registrationCases) {
@@ -279,7 +280,7 @@ try {
             throw 'Dedicated registration did not fail before configuration I/O.'
         }
     }
-    Write-Output 'PASS: dedicated registration plan-only boundary and legacy plan parity.'
+    Write-Output 'PASS: dedicated registration mode and credential guards, and legacy plan parity.'
     # Neither a missing approval nor a forged digest/thumbprint may
     # register a scheduled privileged entry point, even if left disabled.
     $missingApprovalRejected = $false

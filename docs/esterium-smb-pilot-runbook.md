@@ -1,5 +1,7 @@
 # G3 - piloto SMB workgroup (dois computadores)
 
+Para configurar e homologar o backup agendado do ERP, use o [procedimento operacional da #239](esterium-backup-workgroup-runbook.md). Este piloto auxiliar observa o servidor e verifica permissões em uma pasta de sentinelas separada.
+
 Status: procedimento candidato. Nao executado nem aprovado. Nao integra
 o instalador e nao habilita o runtime dedicado.
 

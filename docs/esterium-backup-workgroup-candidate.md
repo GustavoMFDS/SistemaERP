@@ -1,5 +1,7 @@
 # Backup Windows workgroup — candidato de pré-validação
 
+Histórico dos incrementos anteriores ao suporte operacional da #239. Para operação, use o [procedimento Windows workgroup](esterium-backup-workgroup-runbook.md). Os estados históricos abaixo documentam o que cada incremento provou à época.
+
 Status: desenvolvimento, não aprovado para implantação. Base b82480c23951eead69f3c5a38c5726a4eaacbba9.
 
 O modo padrão continua NetworkService (SID S-1-5-20), com o formato JSON existente. O runner aceita `-BackupAccountSid` para uma conta local dedicada apenas com `-CheckOnly`. A execução em modo dedicado é recusada antes de ler arquivos ou acessar PostgreSQL/SMB. Nenhuma alteração no agendador; o provisionador agora aceita o SID dedicado.
