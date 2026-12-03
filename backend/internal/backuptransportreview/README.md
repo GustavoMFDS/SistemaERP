@@ -18,3 +18,7 @@ Evaluate the installed PostgreSQL 16 client library's explicit authentication-me
 Acceptance requires rejection before transmitting any credential to a peer requesting an unapproved authentication method, positive SCRAM/TLS test, wrong CA/hostname, no-auth/MD5/cleartext negative cases, immutable target identity, ACL and rollback regression, and uncertain-commit recovery. No operational execution is authorized by these tests.
 
 No production implementation, package signing, release, or live database change.
+
+## Native client characterization on Windows
+
+The local opt-in test exercises the installed psql 16.13 executable against an ephemeral TLS loopback protocol fixture, never a database. With require_auth=scram-sha-256 and verify-full, the native client rejects no-auth, cleartext, MD5, wrong CA and wrong hostname. No credential is provided and no response bytes are observed after rejected authentication challenges. Ten repeated runs of the two characterization tests yielded 80/80 expected outcomes. Go vet passed. This qualifies the negative behavior of this observed client, not positive SCRAM, native API integration, or binary provenance. Host libpq SHA256 71327EB6812462BB4219B63EF0B9ACBD17A9DDB6CC6E366F27FE781C2D3E29B9; psql SHA256 94ED79890A1951FA8797C59D8F231A3162744D63814D5FD74AD87821FCFDD27E. Both NotSigned. The release uses pinned PostgreSQL 16.15 EDB/ZIP packages; repeat on those exact hosted runner binaries. No admission or update.
