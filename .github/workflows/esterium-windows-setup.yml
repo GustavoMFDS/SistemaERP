@@ -497,6 +497,9 @@ jobs:
               'scripts/setup-esterium-local-dependencies.ps1',
               'scripts/check-esterium-installed-dependencies.ps1',
               'scripts/provision-esterium-homologation-fixture.ps1',
+              'scripts/enable-esterium-backup-role.ps1',
+              'scripts/test-esterium-backup-role-activation-ci.ps1',
+              'scripts/test-esterium-backup-role-activation-acl.ps1',
               'scripts/test-esterium-upgrade-plan.ps1',
               'scripts/install-esterium-local-complete.ps1')) {
             $path = Join-Path $env:GITHUB_WORKSPACE $relative
@@ -504,6 +507,9 @@ jobs:
             [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors) | Out-Null
             if (@($errors).Count -gt 0) { throw ('Invalid Windows install PowerShell script: '+$relative) }
           }
+      - name: Test maintenance ACL compatibility without accessing PostgreSQL
+        shell: powershell
+        run: ./scripts/test-esterium-backup-role-activation-acl.ps1
       - name: Install PostgreSQL ${{ matrix.postgres }}, browse, repair, and conservatively uninstall
         shell: pwsh
         timeout-minutes: 165
