@@ -222,7 +222,7 @@ try {
         $registration=Join-Path $PSScriptRoot 'register-esterium-backup-task.ps1'
         $plan=@(& $registration -ConfigFile $fixtureConfig -BackupAccountSid $sid -InstallDir (Join-Path $fixtureProgramFiles 'EsteriumERP')) -join ' '
         if($plan -notmatch 'dedicated local SID; Password logon; Limited run level; initially disabled' -or
-            $plan -notmatch 'actual registration and dedicated backup execution are not enabled'){
+            $plan -notmatch 'disabled commissioning task with no triggers'){
             throw 'Dedicated registration plan did not pass.'
         }
         if(Test-Path -LiteralPath $fixtureArchive){throw 'Plan created archive directory.'}
