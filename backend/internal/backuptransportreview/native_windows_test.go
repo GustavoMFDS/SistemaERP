@@ -26,6 +26,19 @@ func TestNativeClientRejectsUnapprovedAuthentication(t *testing.T) {
 		t.Skip("explicit local review only")
 	}
 	exe := filepath.Join(os.Getenv("ProgramFiles"), "PostgreSQL", "16", "bin", "psql.exe")
+	if archive := os.Getenv("ESTERIUM_NATIVE_TRANSPORT_ZIP"); archive != "" {
+		exe = stagePinnedNativeClient(t, archive)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		version := exec.CommandContext(ctx, exe, "--version")
+		version.Dir = filepath.Dir(exe)
+		version.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + filepath.Dir(exe) + ";" + filepath.Join(os.Getenv("SystemRoot"), "System32")}
+		out, err := version.CombinedOutput()
+		if err != nil || !strings.HasPrefix(strings.TrimSpace(string(out)), "psql (PostgreSQL) 16.15") {
+			t.Fatal("pinned executable version mismatch")
+		}
+		t.Log(strings.TrimSpace(string(out)))
+	}
 	cert, ca := fixtureCert(t, "localhost")
 	_, unrelated := fixtureCert(t, "localhost")
 	for _, tc := range []struct {
@@ -139,12 +152,12 @@ func TestNativeClientRejectsUnapprovedAuthentication(t *testing.T) {
 			for _, e := range os.Environ() {
 				key, _, _ := strings.Cut(e, "=")
 				key = strings.ToUpper(key)
-				if strings.HasPrefix(key, "PG") || strings.HasPrefix(key, "PSQL") || key == "SSLKEYLOGFILE" {
+				if strings.HasPrefix(key, "PG") || strings.HasPrefix(key, "PSQL") || key == "SSLKEYLOGFILE" || key == "PATH" {
 					continue
 				}
 				cmd.Env = append(cmd.Env, e)
 			}
-			cmd.Env = append(cmd.Env, "LC_ALL=C")
+			cmd.Env = append(cmd.Env, "LC_ALL=C", "PATH="+filepath.Dir(exe)+";"+filepath.Join(os.Getenv("SystemRoot"), "System32"))
 			out, e := cmd.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(e, &exit) || exit.ExitCode() != 2 || ctx.Err() != nil {
