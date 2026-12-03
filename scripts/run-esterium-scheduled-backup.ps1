@@ -62,28 +62,143 @@ function Get-DedicatedBackupSmbTarget([string]$External,[string]$ComputerName) {
     }
     return [pscustomobject]@{Server=$server; Share=$share; Path=$External}
 }
-function Assert-DedicatedBackupSmbConnection([object[]]$Connections,$Target,[string]$LocalIdentity) {
+function Initialize-DedicatedBackupSmbProbe {
+    if ('Esterium.BackupSmbProbe' -as [type]) { return }
+    # NetUse reads this logon's redirector state without CIM privileges.
+    # FileRemoteProtocolInfo reads the transport actually used by a file handle.
+    Add-Type -Language CSharp -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+namespace Esterium {
+    public sealed class BackupSmbConnection {
+        public string RemotePath;
+        public string LocalPath;
+        public uint Status;
+        public uint DeviceType;
+        public string Credential;
+        public ushort StructureVersion;
+        public ushort StructureSize;
+        public uint Protocol;
+        public ushort MajorVersion;
+        public uint Flags;
+        public uint ShareFlags;
+        public uint Attributes;
+    }
+    public static class BackupSmbProbe {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct UseInfo {
+            public IntPtr LocalPath, RemotePath, Password;
+            public uint Status, DeviceType, RefCount, UseCount;
+            public IntPtr UserName, DomainName;
+        }
+        [StructLayout(LayoutKind.Explicit, Size=180)]
+        private struct RemoteProtocolInfo {
+            [FieldOffset(0)] public ushort Version;
+            [FieldOffset(2)] public ushort Size;
+            [FieldOffset(4)] public uint Protocol;
+            [FieldOffset(8)] public ushort MajorVersion;
+            [FieldOffset(16)] public uint Flags;
+            [FieldOffset(124)] public uint ShareFlags;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct FileAttributeTagInfo { public uint Attributes, ReparseTag; }
+        [DllImport("Netapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        private static extern uint NetUseEnum(string server, uint level, out IntPtr buffer,
+            uint preferredMaximum, out uint entriesRead, out uint totalEntries, ref uint resume);
+        [DllImport("Netapi32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        private static extern uint NetUseGetInfo(string server, string name, uint level, out IntPtr buffer);
+        [DllImport("Netapi32.dll", ExactSpelling=true)]
+        private static extern uint NetApiBufferFree(IntPtr buffer);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        private static extern SafeFileHandle CreateFileW(string name, uint access, uint sharing,
+            IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
+            out RemoteProtocolInfo info, uint bufferSize);
+        [DllImport("kernel32.dll", ExactSpelling=true, SetLastError=true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
+            out FileAttributeTagInfo info, uint bufferSize);
+        public static string[] ListConnectedShares() {
+            var names = new List<string>();
+            uint resume = 0, entries, total;
+            IntPtr buffer;
+            // USE_INFO_0 contains only the remote and local name. No secret is examined.
+            uint rc = NetUseEnum(null, 0, out buffer, UInt32.MaxValue, out entries, out total, ref resume);
+            try {
+                if (rc != 0) throw new Win32Exception((int)rc);
+                if (entries > 16384 || (entries != 0 && buffer == IntPtr.Zero))
+                    throw new InvalidOperationException("Invalid local SMB use inventory.");
+                for (int i = 0; i < entries; i++) {
+                    var name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(buffer, (2*i+1)*IntPtr.Size));
+                    if (String.IsNullOrEmpty(name)) throw new InvalidOperationException("Invalid local SMB use name.");
+                    names.Add(name);
+                }
+                return names.ToArray();
+            } finally { if (buffer != IntPtr.Zero) NetApiBufferFree(buffer); }
+        }
+        public static BackupSmbConnection Inspect(string path) {
+            IntPtr buffer;
+            uint rc = NetUseGetInfo(null, path, 2, out buffer);
+            var result = new BackupSmbConnection();
+            try {
+                // NetUseGetInfo does not support DFS. Use only the exact direct SMB share.
+                if (rc != 0) throw new Win32Exception((int)rc);
+                if (buffer == IntPtr.Zero) throw new InvalidOperationException("SMB use information is missing.");
+                var use = (UseInfo)Marshal.PtrToStructure(buffer, typeof(UseInfo));
+                result.LocalPath = Marshal.PtrToStringUni(use.LocalPath);
+                result.RemotePath = Marshal.PtrToStringUni(use.RemotePath);
+                result.Status = use.Status;
+                result.DeviceType = use.DeviceType;
+                result.Credential = Marshal.PtrToStringUni(use.DomainName) + "\\" + Marshal.PtrToStringUni(use.UserName);
+            } finally { if (buffer != IntPtr.Zero) NetApiBufferFree(buffer); }
+            // FILE_READ_ATTRIBUTES, open existing, open directory without dereferencing a reparse point.
+            using (var file = CreateFileW(path + "\\", 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+                if (file.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                RemoteProtocolInfo remote;
+                if (!GetFileInformationByHandleEx(file, 13, out remote, 180))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                FileAttributeTagInfo attributes;
+                if (!GetFileInformationByHandleEx(file, 9, out attributes, 8))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                result.StructureVersion = remote.Version;
+                result.StructureSize = remote.Size;
+                result.Protocol = remote.Protocol;
+                result.MajorVersion = remote.MajorVersion;
+                result.Flags = remote.Flags;
+                result.ShareFlags = remote.ShareFlags;
+                result.Attributes = attributes.Attributes;
+            }
+            return result;
+        }
+    }
+}
+"@
+}
+function Assert-DedicatedBackupSmbConnection($Connection,$Target,[string]$LocalIdentity) {
     $parts=$LocalIdentity.Split('\')
     if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) {
         throw 'Dedicated SMB copy requires the qualified local Batch identity.'
     }
     $expectedPeer=$Target.Server+'\'+$parts[1]
-    $matchesForShare=@($Connections | Where-Object {
-        $_.ServerName -eq $Target.Server -and $_.ShareName -eq $Target.Share
-    })
-    if ($matchesForShare.Count -ne 1) {
-        throw 'Dedicated SMB copy requires one exact connection to the approved share.'
-    }
-    $connection=$matchesForShare[0]
-    if ($connection.UserName -ne $LocalIdentity -or $connection.Credential -notin @($LocalIdentity,$expectedPeer) -or
-        $connection.Dialect -notmatch '^3\.(?:0|00|02|0\.2|1\.1)$' -or
-        $connection.Encrypted -isnot [bool] -or -not $connection.Encrypted -or
-        $connection.Redirected -isnot [bool] -or $connection.Redirected) {
+    # FILE_REMOTE_PROTOCOL_INFO flags: privacy=8, offline=2, loopback=1.
+    # The SMB2 share flags at offset 124 exclude DFS and DFS_ROOT (bits 0/1).
+    if ($null -eq $Connection -or $Connection.RemotePath -ne $Target.Path -or
+        -not [string]::IsNullOrEmpty($Connection.LocalPath) -or $Connection.Status -ne 0 -or
+        $Connection.DeviceType -ne 0 -or $Connection.Credential -notin @($LocalIdentity,$expectedPeer) -or
+        $Connection.StructureVersion -lt 2 -or $Connection.StructureSize -lt 128 -or
+        $Connection.StructureSize -gt 180 -or $Connection.Protocol -ne 0x00020000 -or
+        $Connection.MajorVersion -ne 3 -or ($Connection.Flags -band 0xB) -ne 0x8 -or
+        ($Connection.ShareFlags -band 0x3) -ne 0 -or ($Connection.Attributes -band 0x410) -ne 0x10) {
         throw 'Dedicated SMB connection failed identity, SMB 3.x encryption or redirection validation.'
     }
 }
 function Copy-DedicatedBackupToSmb([string]$SourceDump,[string]$DestinationDir,[string]$LocalIdentity) {
-    $target=Get-DedicatedBackupSmbTarget $DestinationDir $env:COMPUTERNAME
+    $target=Get-DedicatedBackupSmbTarget $DestinationDir ([Environment]::MachineName)
     $smbModule=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\Modules\SmbShare\SmbShare.psd1'
     $mapped=$false
     $stage='module'
@@ -93,13 +208,14 @@ function Copy-DedicatedBackupToSmb([string]$SourceDump,[string]$DestinationDir,[
         if (-not $mappingCommand.Parameters.ContainsKey('RequirePrivacy')) {
             throw 'SMB mapping cannot require encryption on this system.'
         }
+        Initialize-DedicatedBackupSmbProbe
         $stage='ambient-connection'
         $serverRoot='\\'+$target.Server+'\'
         $existingMappings=@(SmbShare\Get-SmbMapping -ErrorAction Stop | Where-Object {
             $_.RemotePath.StartsWith($serverRoot,[StringComparison]::OrdinalIgnoreCase)
         })
-        $existingConnections=@(SmbShare\Get-SmbConnection -ErrorAction Stop | Where-Object {
-            $_.ServerName.TrimEnd('.') -eq $target.Server
+        $existingConnections=@([Esterium.BackupSmbProbe]::ListConnectedShares() | Where-Object {
+            $_ -match '^\\\\([^\\]+)\\' -and $Matches[1].TrimEnd('.') -eq $target.Server
         })
         if ($existingMappings.Count -ne 0 -or $existingConnections.Count -ne 0) {
             throw 'Backup refuses pre-existing mappings or connections to the approved server.'
@@ -115,15 +231,11 @@ function Copy-DedicatedBackupToSmb([string]$SourceDump,[string]$DestinationDir,[
             throw 'SMB mapping readback differs from the requested deviceless share.'
         }
         $stage='session-before-copy'
-        Assert-DedicatedBackupSmbConnection @(SmbShare\Get-SmbConnection -ErrorAction Stop) $target $LocalIdentity
+        Assert-DedicatedBackupSmbConnection ([Esterium.BackupSmbProbe]::Inspect($target.Path)) $target $LocalIdentity
         $stage='copy-verify'
-        $remoteDir=Get-Item -LiteralPath $target.Path -Force -ErrorAction Stop
-        if (-not $remoteDir.PSIsContainer -or ($remoteDir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw 'SMB backup share is not a physical directory.'
-        }
         & (Join-Path $PSScriptRoot 'copy-verified-external-backup.ps1') -SourceDump $SourceDump -DestinationDir $target.Path | Out-Null
         $stage='session-after-copy'
-        Assert-DedicatedBackupSmbConnection @(SmbShare\Get-SmbConnection -ErrorAction Stop) $target $LocalIdentity
+        Assert-DedicatedBackupSmbConnection ([Esterium.BackupSmbProbe]::Inspect($target.Path)) $target $LocalIdentity
     }
     catch { throw ('Dedicated encrypted SMB backup refused; stage='+$stage+'.') }
     finally {
@@ -580,10 +692,10 @@ if ($local.StartsWith($programDir + '\', [StringComparison]::OrdinalIgnoreCase))
     throw 'Backups cannot be stored inside Program Files or the application directory.'
 }
 if ($dedicated) {
-    Assert-DedicatedBackupDestinations $local @($absoluteConfig,[string]$config.PGPASSFILE,[string]$config.PGSSLROOTCERT,[string]$config.PostgresBin) ([string]$config.ExternalBackupDir) $env:COMPUTERNAME $env:ProgramFiles $env:TEMP
+    Assert-DedicatedBackupDestinations $local @($absoluteConfig,[string]$config.PGPASSFILE,[string]$config.PGSSLROOTCERT,[string]$config.PostgresBin) ([string]$config.ExternalBackupDir) ([Environment]::MachineName) $env:ProgramFiles $env:TEMP
 }
 if ($CheckArchiveDirectory) {
-    Get-DedicatedBackupSmbTarget ([string]$config.ExternalBackupDir) $env:COMPUTERNAME | Out-Null
+    Get-DedicatedBackupSmbTarget ([string]$config.ExternalBackupDir) ([Environment]::MachineName) | Out-Null
     Assert-DedicatedArchiveDirectory $local $BackupAccountSid -RequireEmpty:(-not $AllowExistingArchive)
     if ($AllowExistingArchive) {
         Write-Output 'PASS: dedicated archive ACL and existing physical files validated.'
@@ -596,7 +708,7 @@ if ($CheckOnly) {
     return
 }
 if ($dedicated) {
-    Get-DedicatedBackupSmbTarget ([string]$config.ExternalBackupDir) $env:COMPUTERNAME | Out-Null
+    Get-DedicatedBackupSmbTarget ([string]$config.ExternalBackupDir) ([Environment]::MachineName) | Out-Null
     Assert-DedicatedArchiveDirectory $local $BackupAccountSid
     foreach ($helper in @($PSCommandPath,(Join-Path $PSScriptRoot 'postgres-daily-backup.ps1'),(Join-Path $PSScriptRoot 'copy-verified-external-backup.ps1'))) {
         Assert-DedicatedProtectedPath $helper

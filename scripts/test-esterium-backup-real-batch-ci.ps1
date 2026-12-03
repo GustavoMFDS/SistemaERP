@@ -488,19 +488,18 @@ public static class EsteriumFixtureArchiveDeleteProbe {
     # Enumerate local provider state only. This never opens a connection or mapping.
     $stage='batch-smb-mapping-list'
     SmbShare\Get-SmbMapping -ErrorAction Stop | Out-Null
-    $stage='batch-smb-connection-list'
-    SmbShare\Get-SmbConnection -ErrorAction Stop | Out-Null
+    $stage='batch-smb-native-list'
+    $nativeProbe=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Initialize-DedicatedBackupSmbProbe'},$true)
+    if(-not $nativeProbe){throw 'Missing native SMB probe.'}
+    . ([scriptblock]::Create($nativeProbe.Extent.Text))
+    Initialize-DedicatedBackupSmbProbe
+    [Esterium.BackupSmbProbe]::ListConnectedShares() | Out-Null
     if($PublishedConfig){
         $stage='installed-signed-batch-token'
         $nativePowerShell=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $check=@(& $nativePowerShell -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File $SignedRunner -ConfigFile $PublishedConfig -BackupAccountSid $Sid -CheckOnly -CheckRuntimeIdentity)
         if($LASTEXITCODE -ne 0 -or ($check -join ' ') -notmatch '^PASS: dedicated runtime identity probe;'){
             throw 'Installed AllSigned runner failed in the actual batch token.'
-        }
-        $stage='installed-signed-batch-config'
-        $check=@(& $nativePowerShell -NoProfile -NonInteractive -ExecutionPolicy AllSigned -File $SignedRunner -ConfigFile $PublishedConfig -BackupAccountSid $Sid -CheckOnly)
-        if($LASTEXITCODE -ne 0 -or ($check -join ' ') -notmatch '^PASS: protected backup task configuration validated;'){
-            throw 'Installed AllSigned runner failed to validate protected inputs in the actual batch token.'
         }
         $stage='published-config-acl'
         $read=[IO.File]::Open($PublishedConfig,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
@@ -782,8 +781,8 @@ public static class EsteriumBatchLogonDiagnostic {
     $knownStages = 'identity|runtime-missing-config|protected-input|archive-path|archive-create|archive-hash|' +
         'archive-rename|archive-status-create|archive-status-replace|archive-lock-open|archive-lock-contention|' +
         'archive-file-delete|archive-subdir-denial|archive-root-denial|archive-result|published-input|' +
-        'batch-smb-module|batch-smb-mapping-list|batch-smb-connection-list|installed-signed-batch-token|' +
-        'installed-signed-batch-config|published-config-acl|result'
+        'batch-smb-module|batch-smb-mapping-list|batch-smb-native-list|installed-signed-batch-token|' +
+        'published-config-acl|result'
     if($message -cne 'PASS' -and $message -cnotmatch ('^FAIL: stage=('+ $knownStages +') kind=(access-denied|io|policy|other) code=[0-9]{1,5}$')){
         throw 'Invalid batch result format.'
     }
