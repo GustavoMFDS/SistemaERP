@@ -10,7 +10,8 @@ param(
     [string]$PostgresBin = 'C:\Program Files\PostgreSQL\16\bin',
     [ValidateRange(7, 3650)][int]$RetentionDays = 14,
     [string]$ExternalBackupDir = '',
-    [switch]$RequireExternalCopy
+    [switch]$RequireExternalCopy,
+    [scriptblock]$ExternalCopyAction
 )
 $ErrorActionPreference = 'Stop'
 foreach ($key in @('PGHOST', 'PGUSER', 'PGDATABASE')) {
@@ -21,6 +22,9 @@ foreach ($key in @('PGHOST', 'PGUSER', 'PGDATABASE')) {
 if (-not [IO.Path]::IsPathRooted($BackupDir)) { throw 'BackupDir must be absolute.' }
 if ($RequireExternalCopy -and [string]::IsNullOrWhiteSpace($ExternalBackupDir)) {
     throw 'An off-machine external backup destination is required.'
+}
+if ($ExternalCopyAction -and -not $RequireExternalCopy) {
+    throw 'The guarded copy action requires an off-machine backup destination.'
 }
 if (-not [string]::IsNullOrWhiteSpace($ExternalBackupDir)) {
     # A network SMB share has a separate failure domain from the shop PC.
@@ -73,57 +77,106 @@ WHERE table_schema='public' AND table_name IN
     $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
     $unique = [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $name = "esterium-$stamp-$unique.dump"
-    $tmp = Join-Path $full ".$unique.tmp"
+    $tmp = Join-Path $full ('.esterium-dump-' + [Guid]::NewGuid().ToString('N') + '.tmp')
     $final = Join-Path $full $name
 
     & $pgDump --no-password --format=custom --compress=6 --no-owner --no-privileges "--file=$tmp"
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tmp) -or (Get-Item $tmp).Length -eq 0) {
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tmp -PathType Leaf) -or (Get-Item -LiteralPath $tmp).Length -eq 0) {
         throw 'pg_dump failed or produced an empty file.'
     }
     & $pgRestore --list $tmp | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Archive directory validation failed.' }
-    Move-Item -LiteralPath $tmp -Destination $final -ErrorAction Stop
+    [IO.File]::Move($tmp,$final)
     $tmp = $null
 
     $hash = (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLowerInvariant()
-    [IO.File]::WriteAllText("$final.sha256", "$hash  $name" + [Environment]::NewLine,
-        [Text.UTF8Encoding]::new($false))
+    $sidecarText="$hash  $name" + [Environment]::NewLine
+    $sidecar=[IO.File]::Open("$final.sha256",[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try {
+        $sidecarBytes=[Text.UTF8Encoding]::new($false).GetBytes($sidecarText)
+        $sidecar.Write($sidecarBytes,0,$sidecarBytes.Length)
+        $sidecar.Flush($true)
+    } finally { $sidecar.Dispose() }
     $verify = (Get-FileHash -LiteralPath $final -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne $verify) { throw 'SHA256 verification failed.' }
+    if ($hash -cne $verify -or [IO.File]::ReadAllText("$final.sha256") -cne $sidecarText) {
+        throw 'SHA256 verification failed.'
+    }
 
     if (-not [string]::IsNullOrWhiteSpace($ExternalBackupDir)) {
-        & (Join-Path $PSScriptRoot 'copy-verified-external-backup.ps1') -SourceDump $final -DestinationDir $ExternalBackupDir | Out-Null
+        if ($ExternalCopyAction) {
+            & $ExternalCopyAction $final $ExternalBackupDir | Out-Null
+        } else {
+            & (Join-Path $PSScriptRoot 'copy-verified-external-backup.ps1') -SourceDump $final -DestinationDir $ExternalBackupDir | Out-Null
+        }
         $externalVerified = $true
     }
-    $ok = $true
     $cutoff = [DateTime]::UtcNow.AddDays(-$RetentionDays)
-    foreach ($old in @(Get-ChildItem -LiteralPath $full -Filter 'esterium-*.dump' -File)) {
-        if ($old.LastWriteTimeUtc -ge $cutoff -or -not (Test-Path "$($old.FullName).sha256")) { continue }
-        Remove-Item -LiteralPath $old.FullName -Force
-        Remove-Item -LiteralPath "$($old.FullName).sha256" -Force
+    $generations=@(Get-ChildItem -LiteralPath $full -Filter 'esterium-*.dump' -File | Where-Object {
+        $_.Name -cmatch '^esterium-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.dump$' -and
+        -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        (Test-Path -LiteralPath ($_.FullName+'.sha256') -PathType Leaf)
+    } | Sort-Object Name -Descending)
+    # Reverify a second local generation before retention. Two named files
+    # with an invalid checksum do not establish a recoverable generation.
+    $keepPrevious=$null
+    foreach ($record in $generations) {
+        if ($record.Name -ceq $name -or $record.Length -le 0) { continue }
+        $priorSidecar=Get-Item -LiteralPath ($record.FullName+'.sha256') -Force -ErrorAction Stop
+        if (($priorSidecar.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $priorSidecar.Length -lt 1 -or $priorSidecar.Length -gt 128) { continue }
+        $priorText=[IO.File]::ReadAllText($priorSidecar.FullName).Trim()
+        $priorSuffix='  '+$record.Name
+        if ($priorText.Length -ne (64+$priorSuffix.Length) -or
+            -not $priorText.EndsWith($priorSuffix,[StringComparison]::Ordinal) -or
+            $priorText.Substring(0,64) -cnotmatch '^[a-f0-9]{64}$') { continue }
+        $priorHash=(Get-FileHash -LiteralPath $record.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($priorText -ceq ($priorHash+$priorSuffix)) {
+            $keepPrevious=$record.Name
+            break
+        }
     }
-    Write-Output "PASS: backup verified: $name"
+    if ($keepPrevious) {
+        foreach ($old in $generations) {
+            if ($old.Name -cin @($name,$keepPrevious) -or $old.LastWriteTimeUtc -ge $cutoff) { continue }
+            $oldSidecar=Get-Item -LiteralPath ($old.FullName+'.sha256') -Force -ErrorAction Stop
+            if ($oldSidecar.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            Remove-Item -LiteralPath $old.FullName -Force
+            Remove-Item -LiteralPath $oldSidecar.FullName -Force
+        }
+    }
+    $ok = $true
 }
 catch {
     Write-Error ('Esterium backup failed: ' + $_.Exception.Message) -ErrorAction Continue
     throw
 }
 finally {
-    if ($tmp -and (Test-Path $tmp)) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-    try {
-        $state = if ($ok) { 'ok' } else { 'failed' }
-        $report = @{
-            last_run_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-            state = $state
-            archive_verified = $ok
-            external_copy_verified = $externalVerified
-            archive_name = if ($ok) { $name } else { '' }
-            archive_sha256 = if ($ok) { $hash } else { '' }
-        } | ConvertTo-Json -Compress
-        $tempStatus = Join-Path $full ('.esterium-status-' + [Guid]::NewGuid().ToString('N') + '.tmp')
-        [IO.File]::WriteAllText($tempStatus, $report, [Text.UTF8Encoding]::new($false))
-        Move-Item -LiteralPath $tempStatus -Destination $status -Force
+    if ($lock) {
+        $tempStatus=$null
+        try {
+            if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+            $state = if ($ok) { 'ok' } else { 'failed' }
+            $report = @{
+                last_run_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+                state = $state
+                archive_verified = $ok
+                external_copy_verified = $externalVerified
+                archive_name = if ($ok) { $name } else { '' }
+                archive_sha256 = if ($ok) { $hash } else { '' }
+            } | ConvertTo-Json -Compress
+            $tempStatus = Join-Path $full ('.esterium-status-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            [IO.File]::WriteAllText($tempStatus, $report, [Text.UTF8Encoding]::new($false))
+            if ([IO.File]::Exists($status)) {
+                [IO.File]::Replace($tempStatus,$status,[NullString]::Value)
+            } else {
+                [IO.File]::Move($tempStatus,$status)
+            }
+        }
+        catch { throw 'Could not persist sanitized backup status.' }
+        finally {
+            try { if ($tempStatus) { Remove-Item -LiteralPath $tempStatus -Force -ErrorAction SilentlyContinue } }
+            finally { $lock.Dispose() }
+        }
     }
-    catch { Write-Warning 'Could not persist sanitized backup status.' }
-    if ($lock) { $lock.Dispose() }
 }
+Write-Output "PASS: backup verified: $name"

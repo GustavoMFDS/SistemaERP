@@ -1,5 +1,7 @@
 # Esterium Local — backup externo verificado no Windows
 
+Para VM Windows em workgroup com conta local dedicada e PC receptor SMB, use o [procedimento operacional da #239](esterium-backup-workgroup-runbook.md). As instruções de tarefa NetworkService abaixo correspondem ao fluxo anterior.
+
 Este marco expande o backup PostgreSQL já existente, sem mudar migrações, vendas ou emissão fiscal. **Backup no mesmo computador não basta** se o SSD da loja falhar.
 
 ## Agendamento com cópia externa obrigatória

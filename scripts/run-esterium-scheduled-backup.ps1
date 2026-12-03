@@ -1,7 +1,6 @@
 #requires -Version 5.1
 <#
-  Daily backup task entrypoint for the Windows NetworkService identity.
-  Dedicated local-user support is preflight-only in this candidate.
+  Daily backup task entrypoint for NetworkService or a dedicated local Batch user.
   Config contains only non-secret settings and file paths, never passwords.
   -CheckOnly validates configuration without opening PostgreSQL/SMB/writing.
 #>
@@ -10,7 +9,8 @@ param(
     [switch]$CheckOnly,
     [string]$BackupAccountSid = 'S-1-5-20',
     [switch]$CheckRuntimeIdentity,
-    [switch]$CheckArchiveDirectory
+    [switch]$CheckArchiveDirectory,
+    [switch]$AllowExistingArchive
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -18,6 +18,9 @@ if ($env:OS -ne 'Windows_NT') { throw 'Windows backup task requires Windows.' }
 $dedicated = $BackupAccountSid -cne 'S-1-5-20'
 if ($CheckArchiveDirectory -and (-not $dedicated -or -not $CheckOnly -or $CheckRuntimeIdentity)) {
     throw 'Archive commissioning probe requires dedicated SID and CheckOnly without runtime identity mode.'
+}
+if ($AllowExistingArchive -and -not $CheckArchiveDirectory) {
+    throw 'AllowExistingArchive requires archive commissioning CheckOnly.'
 }
 function Assert-DedicatedLocalPath([string]$path) {
     if ($dedicated -and ($path -notmatch '^[A-Za-z]:\\' -or $path.Substring(2).Contains(':') -or
@@ -45,6 +48,89 @@ function Assert-DedicatedBackupDestinations([string]$Archive,[string[]]$Protecte
         $External -match '(?:^|\\)\.\.?(?:\\|$)' -or
         $External -match '[. ](?:\\|$)'){
         throw 'Dedicated external destination must not be local or contain ambiguous components.'
+    }
+}
+function Get-DedicatedBackupSmbTarget([string]$External,[string]$ComputerName) {
+    # Commission the share itself, not a redirected namespace, IP, admin share or subdirectory.
+    if ($External -notmatch '^\\\\(?<server>[A-Za-z0-9][A-Za-z0-9-]{0,14})\\(?<share>[A-Za-z0-9][A-Za-z0-9_-]{0,63})$') {
+        throw 'Dedicated backup requires the root of a named Windows SMB share.'
+    }
+    $server=$Matches.server
+    $share=$Matches.share
+    if ($server -in @($ComputerName,'localhost') -or $server -match '^[0-9]+$') {
+        throw 'Dedicated backup requires a different named Windows SMB server.'
+    }
+    return [pscustomobject]@{Server=$server; Share=$share; Path=$External}
+}
+function Assert-DedicatedBackupSmbConnection([object[]]$Connections,$Target,[string]$LocalIdentity) {
+    $parts=$LocalIdentity.Split('\')
+    if ($parts.Count -ne 2 -or -not $parts[0] -or -not $parts[1]) {
+        throw 'Dedicated SMB copy requires the qualified local Batch identity.'
+    }
+    $expectedPeer=$Target.Server+'\'+$parts[1]
+    $matchesForShare=@($Connections | Where-Object {
+        $_.ServerName -eq $Target.Server -and $_.ShareName -eq $Target.Share
+    })
+    if ($matchesForShare.Count -ne 1) {
+        throw 'Dedicated SMB copy requires one exact connection to the approved share.'
+    }
+    $connection=$matchesForShare[0]
+    if ($connection.UserName -ne $LocalIdentity -or $connection.Credential -notin @($LocalIdentity,$expectedPeer) -or
+        $connection.Dialect -notmatch '^3\.(?:0|00|02|0\.2|1\.1)$' -or
+        $connection.Encrypted -isnot [bool] -or -not $connection.Encrypted -or
+        $connection.Redirected -isnot [bool] -or $connection.Redirected) {
+        throw 'Dedicated SMB connection failed identity, SMB 3.x encryption or redirection validation.'
+    }
+}
+function Copy-DedicatedBackupToSmb([string]$SourceDump,[string]$DestinationDir,[string]$LocalIdentity) {
+    $target=Get-DedicatedBackupSmbTarget $DestinationDir $env:COMPUTERNAME
+    $smbModule=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::System)) 'WindowsPowerShell\v1.0\Modules\SmbShare\SmbShare.psd1'
+    $mapped=$false
+    $stage='module'
+    try {
+        Import-Module -Name $smbModule -ErrorAction Stop
+        $mappingCommand=Get-Command 'SmbShare\New-SmbMapping' -ErrorAction Stop
+        if (-not $mappingCommand.Parameters.ContainsKey('RequirePrivacy')) {
+            throw 'SMB mapping cannot require encryption on this system.'
+        }
+        $stage='ambient-connection'
+        $serverRoot='\\'+$target.Server+'\'
+        $existingMappings=@(SmbShare\Get-SmbMapping -ErrorAction Stop | Where-Object {
+            $_.RemotePath.StartsWith($serverRoot,[StringComparison]::OrdinalIgnoreCase)
+        })
+        $existingConnections=@(SmbShare\Get-SmbConnection -ErrorAction Stop | Where-Object {
+            $_.ServerName.TrimEnd('.') -eq $target.Server
+        })
+        if ($existingMappings.Count -ne 0 -or $existingConnections.Count -ne 0) {
+            throw 'Backup refuses pre-existing mappings or connections to the approved server.'
+        }
+        $stage='connect'
+        # The Password/Batch token supplies the paired workgroup credentials.
+        # Never pass username/password or create a persistent/global mapping.
+        SmbShare\New-SmbMapping -RemotePath $target.Path -Persistent $false -RequirePrivacy $true -ErrorAction Stop | Out-Null
+        $mapped=$true
+        $mapping=@(SmbShare\Get-SmbMapping -ErrorAction Stop | Where-Object RemotePath -eq $target.Path)
+        if ($mapping.Count -ne 1 -or $mapping[0].RemotePath -ne $target.Path -or
+            $mapping[0].Status -ne 'OK' -or -not [string]::IsNullOrEmpty($mapping[0].LocalPath)) {
+            throw 'SMB mapping readback differs from the requested deviceless share.'
+        }
+        $stage='session-before-copy'
+        Assert-DedicatedBackupSmbConnection @(SmbShare\Get-SmbConnection -ErrorAction Stop) $target $LocalIdentity
+        $stage='copy-verify'
+        $remoteDir=Get-Item -LiteralPath $target.Path -Force -ErrorAction Stop
+        if (-not $remoteDir.PSIsContainer -or ($remoteDir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'SMB backup share is not a physical directory.'
+        }
+        & (Join-Path $PSScriptRoot 'copy-verified-external-backup.ps1') -SourceDump $SourceDump -DestinationDir $target.Path | Out-Null
+        $stage='session-after-copy'
+        Assert-DedicatedBackupSmbConnection @(SmbShare\Get-SmbConnection -ErrorAction Stop) $target $LocalIdentity
+    }
+    catch { throw ('Dedicated encrypted SMB backup refused; stage='+$stage+'.') }
+    finally {
+        if ($mapped) {
+            try { SmbShare\Remove-SmbMapping -RemotePath $target.Path -Confirm:$false -ErrorAction Stop | Out-Null }
+            catch { throw 'Dedicated encrypted SMB backup failed to release its own mapping.' }
+        }
     }
 }
 function Get-BackupTokenDetails([Security.Principal.WindowsIdentity]$identity) {
@@ -191,17 +277,14 @@ function Assert-BackupTokenDetails($details,[string]$approvedSid) {
         }
     }
 }
-if ($CheckRuntimeIdentity) {
-    if (-not $CheckOnly -or -not $dedicated) {
-        throw 'Runtime identity probe requires dedicated SID and CheckOnly.'
-    }
-    if ($BackupAccountSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$' -or
-        [long]($BackupAccountSid.Split('-')[-1]) -lt 1000) {
+function Confirm-DedicatedBackupRuntimeIdentity([string]$ApprovedSid) {
+    if ($ApprovedSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$' -or
+        [long]($ApprovedSid.Split('-')[-1]) -lt 1000) {
         throw 'Runtime identity probe requires a non-built-in local user SID.'
     }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     try {
-        if ($identity.User.Value -cne $BackupAccountSid) {
+        if ($identity.User.Value -cne $ApprovedSid) {
             throw 'Runtime identity differs from the approved backup SID.'
         }
         $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -215,19 +298,29 @@ if ($CheckRuntimeIdentity) {
             throw 'Runtime identity requires a non-interactive batch logon.'
         }
         $nativeDetails = Get-BackupTokenDetails $identity
-        Assert-BackupTokenDetails $nativeDetails $BackupAccountSid
-        Write-Output 'PASS: dedicated runtime identity probe; no configuration, database, share or scheduler accessed.'
+        Assert-BackupTokenDetails $nativeDetails $ApprovedSid
+        return $identity.Name
     } finally { $identity.Dispose() }
+}
+if ($CheckRuntimeIdentity) {
+    if (-not $CheckOnly -or -not $dedicated) {
+        throw 'Runtime identity probe requires dedicated SID and CheckOnly.'
+    }
+    Confirm-DedicatedBackupRuntimeIdentity $BackupAccountSid | Out-Null
+    Write-Output 'PASS: dedicated runtime identity probe; no configuration, database, share or scheduler accessed.'
     return
 }
-if ($dedicated -and -not $CheckOnly) { throw 'Dedicated backup execution is not enabled in this candidate.' }
+$dedicatedIdentity=$null
+if ($dedicated -and -not $CheckOnly) {
+    $dedicatedIdentity=Confirm-DedicatedBackupRuntimeIdentity $BackupAccountSid
+}
 Assert-DedicatedLocalPath $ConfigFile
 if (-not [IO.Path]::IsPathRooted($ConfigFile) -or
     -not (Test-Path -LiteralPath $ConfigFile -PathType Leaf)) {
     throw 'Backup configuration must be an existing absolute file path.'
 }
 $absoluteConfig = [IO.Path]::GetFullPath($ConfigFile)
-if ($dedicated) {
+if ($dedicated -and $CheckOnly) {
     if ($BackupAccountSid -cnotmatch '^S-1-5-21-[0-9]+-[0-9]+-[0-9]+-[0-9]+$') {
         throw 'Dedicated backup identity must be an explicit local user SID.'
     }
@@ -282,9 +375,7 @@ function Assert-DedicatedProtectedPath([string]$path) {
         $cursor = $next
     }
 }
-function Assert-DedicatedArchiveCommissioning([string]$path,[string]$approvedSid) {
-    # Initial commissioning only: pre-created, empty, physical local directory.
-    # Runtime checks for nonempty archives, links and race conditions remain separate.
+function Assert-DedicatedArchiveDirectory([string]$path,[string]$approvedSid,[switch]$RequireEmpty) {
     Assert-DedicatedProtectedPath (Split-Path -Parent $path)
     $entry=Get-Item -LiteralPath $path -Force -ErrorAction Stop
     if(-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)){
@@ -319,8 +410,16 @@ function Assert-DedicatedArchiveCommissioning([string]$path,[string]$approvedSid
     if(($rootRights -band $rootRequired) -ne $rootRequired -or ($childRights -band $childRequired) -ne $childRequired){
         throw 'Dedicated archive lacks explicit root creation or file modification rights.'
     }
-    if(@(Get-ChildItem -LiteralPath $path -Force | Select-Object -First 1).Count -ne 0){
+    $entries=@(Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop)
+    if($RequireEmpty -and $entries.Count -ne 0){
         throw 'Initial archive commissioning requires an empty directory.'
+    }
+    foreach ($record in $entries) {
+        if ($record.PSIsContainer -or ($record.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ($record.Name -cnotin @('.esterium-backup.lock','backup-status.json') -and
+            $record.Name -cnotmatch '^esterium-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.dump(?:\.sha256)?$')) {
+            throw 'Dedicated archive contains an unexpected entry; preserve it and review before resuming.'
+        }
     }
 }
 function Assert-NoSharedReaders([string]$path, [string]$label) {
@@ -484,12 +583,24 @@ if ($dedicated) {
     Assert-DedicatedBackupDestinations $local @($absoluteConfig,[string]$config.PGPASSFILE,[string]$config.PGSSLROOTCERT,[string]$config.PostgresBin) ([string]$config.ExternalBackupDir) $env:COMPUTERNAME $env:ProgramFiles $env:TEMP
 }
 if ($CheckArchiveDirectory) {
-    Assert-DedicatedArchiveCommissioning $local $BackupAccountSid
-    Write-Output 'PASS: initial dedicated archive commissioning ACL and empty physical directory validated.'
+    Get-DedicatedBackupSmbTarget ([string]$config.ExternalBackupDir) $env:COMPUTERNAME | Out-Null
+    Assert-DedicatedArchiveDirectory $local $BackupAccountSid -RequireEmpty:(-not $AllowExistingArchive)
+    if ($AllowExistingArchive) {
+        Write-Output 'PASS: dedicated archive ACL and existing physical files validated.'
+    } else {
+        Write-Output 'PASS: initial dedicated archive commissioning ACL and empty physical directory validated.'
+    }
 }
 if ($CheckOnly) {
     Write-Output 'PASS: protected backup task configuration validated; no database, share or scheduler accessed.'
     return
+}
+if ($dedicated) {
+    Get-DedicatedBackupSmbTarget ([string]$config.ExternalBackupDir) $env:COMPUTERNAME | Out-Null
+    Assert-DedicatedArchiveDirectory $local $BackupAccountSid
+    foreach ($helper in @($PSCommandPath,(Join-Path $PSScriptRoot 'postgres-daily-backup.ps1'),(Join-Path $PSScriptRoot 'copy-verified-external-backup.ps1'))) {
+        Assert-DedicatedProtectedPath $helper
+    }
 }
 $env:PGHOST = [string]$config.PGHOST
 $env:PGPORT = [string]$config.PGPORT
@@ -547,6 +658,13 @@ if ($LASTEXITCODE -ne 0 -or [string]$identityCheck -cne 'PASS') {
 }
 $backupScript = Join-Path $PSScriptRoot 'postgres-daily-backup.ps1'
 $checker = Join-Path $PSScriptRoot 'check-esterium-backup-integrity.ps1'
-& $backupScript -BackupDir $local -ExternalBackupDir ([string]$config.ExternalBackupDir) -RequireExternalCopy -PostgresBin ([string]$config.PostgresBin) -RetentionDays ([int]$config.RetentionDays)
-& $checker -BackupDir $local -ExternalBackupDir ([string]$config.ExternalBackupDir)
+$backupArgs=@{BackupDir=$local;ExternalBackupDir=[string]$config.ExternalBackupDir;RequireExternalCopy=$true;PostgresBin=[string]$config.PostgresBin;RetentionDays=[int]$config.RetentionDays}
+if ($dedicated) {
+    $backupArgs.ExternalCopyAction={
+        param([string]$SourceDump,[string]$DestinationDir)
+        Copy-DedicatedBackupToSmb $SourceDump $DestinationDir $dedicatedIdentity
+    }
+}
+& $backupScript @backupArgs
+if (-not $dedicated) { & $checker -BackupDir $local -ExternalBackupDir ([string]$config.ExternalBackupDir) }
 Write-Output 'PASS: scheduled local and off-machine backup integrity verified.'

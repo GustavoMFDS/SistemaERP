@@ -20,6 +20,11 @@ Write-Output 'PASS: GUI signed PLAN is bound to launcher authentication and stri
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'The disposable Windows installation lab requires its hosted-runner administrator.' }
 $repo = [IO.Path]::GetFullPath($env:GITHUB_WORKSPACE)
+$sourceCommit = git -C $repo rev-parse HEAD
+if ($LASTEXITCODE -ne 0 -or $sourceCommit -cnotmatch '^[a-f0-9]{40}$' -or
+    $sourceCommit -cne $env:ESTERIUM_VM_LAB_SOURCE_SHA) {
+    throw 'VM-LAB checkout does not match the requested source SHA.'
+}
 $tempRoot = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP ('esterium-complete-install-' + [Guid]::NewGuid().ToString('N'))))
 $bundle = Join-Path $tempRoot 'bundle'
 $vendor = Join-Path $tempRoot 'vendor'
@@ -425,9 +430,10 @@ try {
         Copy-Item -LiteralPath (Join-Path $vmLabExeDir 'third-party-notices') -Destination $vmLabPackage -Recurse -ErrorAction Stop
         $vmLabManifest = [ordered]@{
             packageMode = 'VM-LAB only; not retail; not a release'
-            sourceCommit = $env:GITHUB_SHA
+            sourceCommit = $sourceCommit
             setupFile = 'EsteriumERP-Setup-VM-LAB.exe'
             setupSha256 = $vmLabHash
+            bundleManifestSHA256 = $manifestSHA256
             signerSubject = $signer.Subject
             signerThumbprint = $signerThumbprint
             signerExpiresUtc = $signer.NotAfter.ToUniversalTime().ToString('o')
@@ -435,7 +441,11 @@ try {
             publicCertificateSha256 = $certHash
             privateKeyIncluded = $false
         }
-        $vmLabManifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $vmLabPackage 'VM-LAB-MANIFEST.json') -Encoding UTF8
+        $vmLabManifestPath = Join-Path $vmLabPackage 'VM-LAB-MANIFEST.json'
+        $vmLabManifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $vmLabManifestPath -Encoding UTF8
+        $vmLabManifestHash = (Get-FileHash -LiteralPath $vmLabManifestPath -Algorithm SHA256).Hash
+        Write-Output ('VM-LAB receipt: sourceCommit={0} setupSha256={1} bundleManifestSHA256={2} packageManifestSHA256={3} signerThumbprint={4} signerExpiresUtc={5} publicCertificateSha256={6}' -f
+            $sourceCommit,$vmLabHash,$manifestSHA256,$vmLabManifestHash,$signerThumbprint,$vmLabManifest.signerExpiresUtc,$certHash)
         @"
 ESTERIUM ERP - PACOTE TEMPORARIO DE HOMOLOGACAO VM-LAB
 
@@ -443,6 +453,8 @@ Este pacote e exclusivamente para testes na VM isolada Esterium-Windows-Lab-Fres
 Nao e release comercial, nao e assinatura SignPath e nao deve ser instalado no Windows principal nem distribuido a clientes.
 
 O certificado publico Esterium-VM-LAB-Test-Publisher.cer precisa ser confiado SOMENTE dentro da VM, nos stores Current User de Trusted Root Certification Authorities e Trusted Publishers. O Windows mostra um aviso ao confiar nesta raiz de teste. Confira o thumbprint no VM-LAB-MANIFEST.json antes de aceitar.
+
+Para executar backup pela conta dedicada, a identidade Batch tambem precisa confiar no publicador aprovado dentro da VM. Siga o procedimento de backup da revisao sourceCommit. Confira os hashes e o thumbprint contra o recibo independente da execucao GitHub Actions.
 
 O certificado expira em $($signer.NotAfter.ToUniversalTime().ToString('u')). A chave privada nao esta no pacote e e removida do runner descartavel ao fim do job. Depois da homologacao, remova o certificado da VM.
 
@@ -461,7 +473,7 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         Copy-Item -LiteralPath $certPath -Destination $updatePackage -ErrorAction Stop
         [ordered]@{
             packageMode='VM-LAB application-only candidate; not commercial; backup and update approval required'
-            sourceCommit=$env:GITHUB_SHA
+            sourceCommit=$sourceCommit
             bundleManifestSHA256=$manifestSHA256
             signerThumbprint=$signerThumbprint
             signerExpiresUtc=$signer.NotAfter.ToUniversalTime().ToString('o')
@@ -491,7 +503,7 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         }
         [ordered]@{
             packageMode='VirtualBox inspection only; not commercial; not recovery approval'
-            sourceCommit=$env:GITHUB_SHA
+            sourceCommit=$sourceCommit
             signerThumbprint=$signerThumbprint
             signerExpiresUtc=$signer.NotAfter.ToUniversalTime().ToString('o')
             scriptSHA256=(Get-FileHash -LiteralPath $recoveryScript -Algorithm SHA256).Hash
