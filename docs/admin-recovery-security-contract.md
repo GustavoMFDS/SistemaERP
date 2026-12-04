@@ -1,0 +1,18 @@
+# Administrative recovery — initial security contract
+
+Status: design and pure synthetic classification only; no executable reset path.
+
+The installed build's ordinary staff recovery intentionally excludes administrator accounts. A valid administrator identity, active membership, and HTTP 200 readiness have been observed in the final VM; this does not establish that the supplied password is correct. No recovery operation on that VM is authorized by this document.
+
+## Separate recovery modes
+
+* Production: require an independently established owner-recovery authority (for example an owner-held recovery factor provisioned at enrollment). Design enrollment, revocation, loss, multi-company impact and rate limiting before implementing a public recovery surface. Do not weaken staff reset or expose an anonymous administrator reset endpoint.
+* Synthetic final laboratory: exact fixture identity and a single active administrator/membership only. Classification merely permits further review, never authorizes a reset. Require explicit owner approval, trusted installation evidence, signed maintenance tooling and an independently verified local operator authorization mechanism. Missing or ambiguous proof means refuse.
+
+## Transaction contract, pending implementation
+
+Require verified backup and an isolated restore before a live credential mutation. Bind approved operation to installation, immutable company and user IDs, observed credential version, and a unique operation ID. Recheck authorization and scope within the transaction; use the existing company-before-user lock order. Change only the designated credential and version, revoke outstanding recovery requests, and record a truthful recovery-specific audit event in the same transaction. No changes to roles, memberships, business data or other credentials. Never impersonate the account in audit. Verify old access and refresh credentials fail and new login succeeds. No secret in command-line arguments, logs, evidence, or chat. If commit is uncertain, reconcile from audit and state before any retry. Do not rerun first-admin bootstrap.
+
+## Required validation
+
+Test the exact synthetic profile and rejection of all mismatched, suspended, incomplete or multiple-identity states. Before admission, add transactional rollback, concurrent change, single-use authorization, old-session invalidation, scope changes, replay, lost commit, signed tool provenance, and hosted disposable Windows EDB/ZIP tests. No production implementation or VM credential change is included in this commit.
