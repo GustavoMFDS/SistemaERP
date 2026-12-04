@@ -60,7 +60,7 @@ $secondData=Join-Path $root 'recovery-independent-cluster'
 $secondLog=Join-Path $root 'recovery-independent.log'
 $oldEnv=@{}
 $env:ESTERIUM_PG_POLICY_DISPOSABLE_CI='1'
-foreach ($key in @('PGPASSWORD','PGHOST','PGPORT','PGUSER','PGDATABASE','PGSSLROOTCERT','PGSSLMODE','PGHOSTADDR','PATH')) {
+foreach ($key in @('PGPASSWORD','PGHOST','PGPORT','PGUSER','PGDATABASE','PGSSLROOTCERT','PGSSLMODE','PGHOSTADDR','PGREQUIREAUTH','PGGSSENCMODE','PGCONNECT_TIMEOUT','PATH')) {
     $oldEnv[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
 }
 function Invoke-PgCtl([string[]]$argList,[string]$phase) {
@@ -82,14 +82,14 @@ function Invoke-PgCtl([string[]]$argList,[string]$phase) {
     } finally { $proc.Dispose() }
 }
 function Run-Psql([string]$sql) {
-    $out=@(& $psql '-X' '-q' '-t' '-A' '-v' 'ON_ERROR_STOP=1' '-c' $sql)
+    $out=@(& $psql '-X' '-w' '-q' '-t' '-A' '-v' 'ON_ERROR_STOP=1' '-c' $sql)
     if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL TLS smoke query failed.' }
     return (@($out) -join '').Trim()
 }
 function Must-Deny([string]$description) {
     $code=0
     try {
-        & $psql '-X' '-q' '-t' '-A' '-v' 'ON_ERROR_STOP=1' '-c' 'SELECT 1' 2>$null | Out-Null
+        & $psql '-X' '-w' '-q' '-t' '-A' '-v' 'ON_ERROR_STOP=1' '-c' 'SELECT 1' 2>$null | Out-Null
         $code=$LASTEXITCODE
     } catch {
         # Some PowerShell versions surface expected psql authentication/TLS
@@ -278,6 +278,10 @@ try {
     $env:PGPASSWORD=$pass
     $env:PGSSLROOTCERT=Join-Path $policy 'certificates\root.crt'
     $env:PGSSLMODE='verify-full'
+    # Native noninteractive client must prove SCRAM, not merely encryption of stored passwords.
+    $env:PGREQUIREAUTH='scram-sha-256'
+    $env:PGGSSENCMODE='disable'
+    $env:PGCONNECT_TIMEOUT='10'
     if ((Run-Psql 'SELECT ssl FROM pg_stat_ssl WHERE pid=pg_backend_pid()') -cne 't') {
         throw 'PostgreSQL did not negotiate TLS under verify-full.'
     }
@@ -308,6 +312,10 @@ try {
     $env:PGPASSWORD='synthetic-incorrect'
     Must-Deny 'incorrect SCRAM password'
     $env:PGPASSWORD=$pass
+    Write-Output 'PASS: noninteractive native client requires SCRAM-SHA-256 and verified TLS; negative transport cases rejected.'
+    foreach ($key in @('PGREQUIREAUTH','PGGSSENCMODE','PGCONNECT_TIMEOUT')) {
+        [Environment]::SetEnvironmentVariable($key,$oldEnv[$key],'Process')
+    }
     Write-Host 'PostgreSQL CI: bootstrapping nonprivileged ERP SQL role and protected DATABASE_URL_FILE.'
     [IO.File]::WriteAllText($appPwdFile,$appPassword+[Environment]::NewLine)
     & icacls.exe $appPwdFile '/inheritance:r' '/grant:r' ('*'+$runnerSID+':R') '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
