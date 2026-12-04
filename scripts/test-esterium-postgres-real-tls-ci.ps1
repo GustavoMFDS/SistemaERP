@@ -314,8 +314,18 @@ try {
     $env:PGPASSWORD=$pass
     Write-Output 'PASS: noninteractive native client requires SCRAM-SHA-256 and verified TLS; negative transport cases rejected.'
     foreach ($key in @('PGREQUIREAUTH','PGGSSENCMODE','PGCONNECT_TIMEOUT')) {
-        [Environment]::SetEnvironmentVariable($key,$oldEnv[$key],'Process')
+        # Preserve absence, not an empty environment value, across PowerShell versions.
+        if ($null -eq $oldEnv[$key]) {
+            Remove-Item -LiteralPath ('Env:'+$key) -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable($key,$oldEnv[$key],'Process')
+        }
+        if ([Environment]::GetEnvironmentVariable($key,'Process') -cne $oldEnv[$key] -or
+            (Test-Path -LiteralPath ('Env:'+$key)) -ne ($null -ne $oldEnv[$key])) {
+            throw 'Native transport smoke did not restore its environment.'
+        }
     }
+    Write-Output 'PASS: native transport environment restored before application bootstrap.'
     Write-Host 'PostgreSQL CI: bootstrapping nonprivileged ERP SQL role and protected DATABASE_URL_FILE.'
     [IO.File]::WriteAllText($appPwdFile,$appPassword+[Environment]::NewLine)
     & icacls.exe $appPwdFile '/inheritance:r' '/grant:r' ('*'+$runnerSID+':R') '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
