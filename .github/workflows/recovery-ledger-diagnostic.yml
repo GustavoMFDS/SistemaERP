@@ -1,0 +1,36 @@
+name: Recovery ledger disposable diagnostic
+on:
+  push:
+    branches: [review/admin-recovery-contract-20261204]
+permissions:
+  contents: read
+jobs:
+  ledger-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ledger_fixture
+          POSTGRES_PASSWORD: synthetic-ledger-fixture-only
+          POSTGRES_DB: esterium_recovery_ledger_fixture
+        ports:
+          - 55435:5432
+        options: >-
+          --health-cmd "pg_isready -U ledger_fixture -d esterium_recovery_ledger_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: backend/go.sum
+      - name: Verify persistent reservation in disposable PostgreSQL
+        working-directory: backend
+        env:
+          ESTERIUM_RECOVERY_LEDGER_DISPOSABLE: '1'
+          ESTERIUM_RECOVERY_LEDGER_FIXTURE_DSN: postgres://ledger_fixture:synthetic-ledger-fixture-only@127.0.0.1:55435/esterium_recovery_ledger_fixture?sslmode=disable
+        run: go test -v -count=1 -tags=recovery_ledger_fixture -run '^TestRecoveryLedgerPersistenceFixture$' ./internal/homologation
