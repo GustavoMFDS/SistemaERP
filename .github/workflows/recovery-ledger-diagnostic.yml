@@ -34,3 +34,7 @@ jobs:
           ESTERIUM_RECOVERY_LEDGER_DISPOSABLE: '1'
           ESTERIUM_RECOVERY_LEDGER_FIXTURE_DSN: postgres://ledger_fixture:synthetic-ledger-fixture-only@127.0.0.1:55435/esterium_recovery_ledger_fixture?sslmode=disable
         run: go test -v -count=1 -tags=recovery_ledger_fixture -run '^TestRecoveryLedgerPersistenceFixture$' ./internal/homologation
+
+      - name: Verify existing credential-version session invalidation
+        working-directory: backend
+        run: go test -v -count=1 -run '^TestPasswordResetInvalidatesBothAccessAndRefreshTokens$' ./internal/modules/auth/application

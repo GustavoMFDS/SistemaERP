@@ -152,4 +152,114 @@ func TestRecoveryLedgerPersistenceFixture(t *testing.T) {
 		t.Fatal("uncertain state must require reconciliation")
 	}
 	t.Log("PASS: rollback and ambiguous outcomes remain distinct")
+
+	// Model an effect and its audit record, not a real credential change.
+	// These are fixture-only tables with no references to application data.
+	_, err = db.Exec(ctx, `CREATE TABLE public.recovery_effect_fixture (
+		subject_id uuid PRIMARY KEY, generation bigint NOT NULL CHECK(generation>=0)
+	);
+	CREATE TABLE public.recovery_audit_fixture (
+		operation_id uuid PRIMARY KEY REFERENCES public.recovery_review_fixture(operation_id),
+		subject_id uuid NOT NULL REFERENCES public.recovery_effect_fixture(subject_id),
+		generation bigint NOT NULL CHECK(generation>0)
+	)`)
+	if err != nil {
+		t.Fatal("create effect fixture")
+	}
+	subject := uuid.New()
+	if _, err = db.Exec(ctx, "INSERT INTO public.recovery_effect_fixture VALUES($1,0)", subject); err != nil {
+		t.Fatal("seed effect fixture")
+	}
+	apply := func(id uuid.UUID, expected int64, failAudit bool) (bool, error) {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback(ctx)
+		var status string
+		var same bool
+		err = tx.QueryRow(ctx, "SELECT state,scope_digest=$2 FROM public.recovery_review_fixture WHERE operation_id=$1 FOR UPDATE", id, digest[:]).Scan(&status, &same)
+		if err != nil {
+			return false, err
+		}
+		if status != "in_progress" || !same {
+			return false, nil
+		}
+		tag, err := tx.Exec(ctx, "UPDATE public.recovery_effect_fixture SET generation=generation+1 WHERE subject_id=$1 AND generation=$2", subject, expected)
+		if err != nil || tag.RowsAffected() != 1 {
+			return false, err
+		}
+		generation := expected + 1
+		if failAudit {
+			generation = -1
+		}
+		if _, err = tx.Exec(ctx, "INSERT INTO public.recovery_audit_fixture VALUES($1,$2,$3)", id, subject, generation); err != nil {
+			return false, err
+		}
+		tag, err = tx.Exec(ctx, "UPDATE public.recovery_review_fixture SET state='committed' WHERE operation_id=$1 AND state='in_progress'", id)
+		if err != nil || tag.RowsAffected() != 1 {
+			return false, err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	readEffect := func(wantGeneration, wantAudit int64) {
+		t.Helper()
+		var g, a int64
+		if err := db.QueryRow(ctx, "SELECT generation,(SELECT count(*) FROM public.recovery_audit_fixture) FROM public.recovery_effect_fixture WHERE subject_id=$1", subject).Scan(&g, &a); err != nil || g != wantGeneration || a != wantAudit {
+			t.Fatal("effect and audit state diverged")
+		}
+	}
+	failureID := uuid.New()
+	if ok, err := reserve(db, failureID, digest); err != nil || !ok {
+		t.Fatal("reserve audit failure fixture")
+	}
+	if ok, err := apply(failureID, 0, true); err == nil || ok {
+		t.Fatal("audit constraint failure did not reject effect")
+	}
+	readEffect(0, 0)
+	if err := db.QueryRow(ctx, "SELECT state FROM public.recovery_review_fixture WHERE operation_id=$1", failureID).Scan(&state); err != nil || state != "in_progress" {
+		t.Fatal("failure incorrectly finalized")
+	}
+	t.Log("PASS: audit failure rolls back effect and finalization; reservation requires reconciliation")
+	ids := []uuid.UUID{uuid.New(), uuid.New()}
+	for _, op := range ids {
+		if ok, err := reserve(db, op, digest); err != nil || !ok {
+			t.Fatal("reserve concurrent effect fixture")
+		}
+	}
+	results = make(chan result, 2)
+	for _, op := range ids {
+		wg.Add(1)
+		go func(op uuid.UUID) { defer wg.Done(); ok, err := apply(op, 0, false); results <- result{ok, err} }(op)
+	}
+	wg.Wait()
+	close(results)
+	winners = 0
+	for r := range results {
+		if r.err != nil {
+			t.Fatal("concurrent effect failed")
+		}
+		if r.acquired {
+			winners++
+		}
+	}
+	if winners != 1 {
+		t.Fatal("expected exactly one effect for the same initial generation")
+	}
+	readEffect(1, 1)
+	var committed, inProgress int
+	if err := db.QueryRow(ctx, "SELECT count(*) FILTER (WHERE state='committed'),count(*) FILTER (WHERE state='in_progress') FROM public.recovery_review_fixture WHERE operation_id=ANY($1)", ids).Scan(&committed, &inProgress); err != nil || committed != 1 || inProgress != 1 {
+		t.Fatal("concurrent finalization mismatch")
+	}
+	for _, op := range ids {
+		if ok, err := apply(op, 0, false); err != nil || ok {
+			t.Fatal("stale generation or completed operation accepted")
+		}
+	}
+	readEffect(1, 1)
+	t.Log("PASS: concurrent effects compare generation; exactly one effect, audit and finalization commit")
+
 }
