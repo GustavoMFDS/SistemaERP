@@ -58,13 +58,16 @@ Write-Output ('PASS: '+$passed+' portable policy assertions; no backup data, run
 # Optional local fixture: no extraction, executable launch or database access.
 if ($PinnedVendorZip) {
     if ((Get-FileHash -LiteralPath $PinnedVendorZip -Algorithm SHA256).Hash -cne '43BB45F173A6F08CF1D29A97A6D8DEB119E8E8093A24C00D2D1001A0CCAA8281') {throw 'Unexpected vendor fixture digest'}
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $zip=[IO.Compression.ZipFile]::OpenRead($PinnedVendorZip)
+    $file=[IO.File]::Open($PinnedVendorZip,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    $zip=$null
+    try { $zip=[IO.Compression.ZipArchive]::new($file,[IO.Compression.ZipArchiveMode]::Read,$true) } catch { $file.Dispose(); throw }
     try {
         $real=Get-PortableInventory $zip
         if ($real.Count -ne 1635 -or -not $real.ContainsKey('bin\pg_restore.exe')) {throw 'Unexpected real vendor inventory'}
         Write-Output 'PASS: actual pinned vendor inventory, 1635 entries.'
-    } finally {$zip.Dispose()}
+    } finally {$zip.Dispose();$file.Dispose()}
 }
 
 

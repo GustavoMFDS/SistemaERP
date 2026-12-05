@@ -146,6 +146,7 @@ function Assert-PortableRuntime([string]$root,[string]$zipPath) {
     $package=Get-Item -LiteralPath $zipPath -Force -ErrorAction Stop
     if ($package.PSIsContainer) { throw 'Portable vendor package must be a file.' }
     Assert-PortableNode $package $false
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $file=[IO.File]::Open($package.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     try {
@@ -234,6 +235,7 @@ try {
     if ($PortableVendorZip) {
         Push-Location (Join-Path $portableRoot 'bin')
         $portableLocation=$true
+        [Environment]::CurrentDirectory=(Join-Path $portableRoot 'bin')
         $env:PATH=(Join-Path $portableRoot 'bin')+';'+$env:SystemRoot+'\System32;'+$env:SystemRoot
     }
     $version = @(& $pgRestore '--version' 2>&1)
