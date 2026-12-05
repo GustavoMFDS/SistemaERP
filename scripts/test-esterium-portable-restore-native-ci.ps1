@@ -86,6 +86,40 @@ try {
         Set-Acl -LiteralPath $target.FullName -AclObject $badAcl
         Assert-NativeRefusal 'unapproved runtime ACL' $argsMap 'unapproved ACL principal'
     } finally {Set-Acl -LiteralPath $target.FullName -AclObject $savedAcl}
+
+    # Missing and redirected paths are tested only inside this disposable tree.
+    $original=[IO.File]::ReadAllBytes($target.FullName)
+    [IO.File]::Delete($target.FullName)
+    try {Assert-NativeRefusal 'missing runtime file' $argsMap 'Portable runtime files missing'}
+    finally {
+        [IO.File]::WriteAllBytes($target.FullName,$original)
+        & icacls.exe $target.FullName '/setowner' '*S-1-5-32-544' '/Q' | Out-Null
+        if ($LASTEXITCODE) {throw 'Cannot restore fixture file owner.'}
+        Set-Acl -LiteralPath $target.FullName -AclObject $savedAcl
+    }
+    $link=Join-Path (Join-Path $root 'bin') 'redirected-fixture'
+    $linkTarget=Join-Path $root 'share'
+    $null=New-Item -ItemType Junction -Path $link -Target $linkTarget -ErrorAction Stop
+    try {Assert-NativeRefusal 'directory junction' $argsMap 'crosses a reparse point'}
+    finally {
+        # Directory.Delete without recursion removes the junction itself.
+        [IO.Directory]::Delete($link,$false)
+    }
+    $package=Join-Path $root 'vendor.zip'
+    $stream=[IO.File]::Open($package,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try {
+        $first=$stream.ReadByte()
+        if ($first -lt 0) {throw 'Empty fixture ZIP.'}
+        $stream.Position=0
+        $stream.WriteByte([byte]($first -bxor 1))
+        $stream.Flush($true)
+    } finally {$stream.Dispose()}
+    try {Assert-NativeRefusal 'modified vendor ZIP' $argsMap 'Portable vendor ZIP digest mismatch'}
+    finally {
+        $stream=[IO.File]::Open($package,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try {$stream.WriteByte([byte]$first);$stream.Flush($true)} finally {$stream.Dispose()}
+    }
+
     $result=@(& $verifier @argsMap) -join ' '
     if ($result -notmatch 'PASS: independently approved PostgreSQL 16 archive') {throw 'Native post-negative positive fixture missing PASS.'}
     Write-Output 'PASS portable native: final positive after negative fixtures.'
