@@ -1,6 +1,6 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([switch]$FromIntegratedStage,[switch]$RunIntegratedERPStartupSmoke)
+param([switch]$FromIntegratedStage,[switch]$RunIntegratedERPStartupSmoke,[switch]$RunPortableRestoreVerifierSmoke)
 <#
   Real PostgreSQL 16 smoke, only on disposable GitHub-hosted Windows runner.
   Downloads vendor-published SHA-256-pinned community ZIP (not EDB installer);
@@ -17,6 +17,9 @@ if ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -ne 'true' -or
 }
 if($RunIntegratedERPStartupSmoke -and (-not $FromIntegratedStage -or $env:ESTERIUM_SCM_DISPOSABLE_CI -ne '1' -or $env:ESTERIUM_PG_ZIP_DISPOSABLE_CI -ne '1')){
     throw 'Integrated ERP startup smoke requires the extracted EXE and disposable Windows CI guards.'
+}
+if ($RunPortableRestoreVerifierSmoke -and ($FromIntegratedStage -or $env:ESTERIUM_PORTABLE_RESTORE_DISPOSABLE_CI -ne '1')) {
+    throw 'Portable restore smoke requires standalone disposable hosted CI.'
 }
 $id=[Guid]::NewGuid().ToString('N')
 $root=Join-Path $env:RUNNER_TEMP ('esterium-postgres-real-'+$id)
@@ -531,6 +534,10 @@ FROM product;
     try { & $preflight @badArchive | Out-Null }
     catch { $badArchiveRejected = $_.Exception.Message -match 'checksum sidecar differs' }
     if (-not $badArchiveRejected) { throw 'Restore preflight accepted an unapproved archive hash.' }
+    if ($RunPortableRestoreVerifierSmoke) {
+        & powershell.exe -NoProfile -File (Join-Path $PSScriptRoot 'test-esterium-portable-restore-native-ci.ps1') -VendorZip $zip -VerifiedSourceBin $bin -FullArchive $recoveryArchive -SchemaOnlyArchive $schemaOnlyArchive
+        if ($LASTEXITCODE -ne 0) { throw 'Portable native verifier smoke failed.' }
+    }
     # Stronger than an archive-directory check: restore the ENTIRE archive
     # into a second, completely fresh PostgreSQL cluster on this disposable
     # Windows runner. No volume, data directory, roles or server process is

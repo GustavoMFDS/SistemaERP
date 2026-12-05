@@ -1,0 +1,37 @@
+name: Portable restore verifier diagnostic
+on:
+  push:
+    branches: [review/portable-restore-verifier-20261205]
+permissions:
+  contents: read
+jobs:
+  native-portable:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: backend/go.sum
+      - name: Test portable policy
+        shell: powershell
+        run: ./scripts/test-esterium-portable-restore-policy.ps1
+      - name: Build TLS generator and pinned migrator
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Push-Location backend
+          try {
+            go build -trimpath -o ../scripts/esterium-pg-tls-certgen.exe ./cmd/pg-tls-certgen
+            if ($LASTEXITCODE) {throw 'TLS helper build failed'}
+            $env:GOBIN=Join-Path $env:RUNNER_TEMP 'portable-migrate-bin'
+            go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.17.1
+            if ($LASTEXITCODE) {throw 'Migrator build failed'}
+            Copy-Item -LiteralPath (Join-Path $env:GOBIN 'migrate.exe') -Destination ../scripts/esterium-migrate.exe
+          } finally {Pop-Location}
+      - name: Real PostgreSQL synthetic recovery and portable verifier
+        shell: pwsh
+        env:
+          ESTERIUM_PORTABLE_RESTORE_DISPOSABLE_CI: '1'
+        run: ./scripts/test-esterium-postgres-real-tls-ci.ps1 -RunPortableRestoreVerifierSmoke
