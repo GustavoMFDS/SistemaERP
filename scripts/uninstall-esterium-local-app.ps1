@@ -29,6 +29,28 @@ function Test-ExactFirewallRemoteScope([string[]]$Actual,[string]$Expected){
     return $false
 }
 if($env:OS -ne 'Windows_NT'){throw 'Esterium uninstall requires Windows.'}
+# Serialize the supported maintenance entrypoints, including their preflight
+# and rollback. The existing LANRotation mutex name is retained for compatibility.
+$maintenanceMutex=$null
+$maintenanceHeld=$false
+try {
+    if ($Apply) {
+        $maintenancePrincipal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not $maintenancePrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Administrator elevation required for maintenance.' }
+        $maintenanceMutex=[Threading.Mutex]::new($false,'Global\EsteriumERP-LANRotation')
+        try { $maintenanceHeld=$maintenanceMutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] {
+            $maintenanceHeld=$true
+            throw 'Abandoned maintenance mutex; inspect installation and journals before retry.'
+        }
+        if (-not $maintenanceHeld) { throw 'Another Esterium maintenance operation is active.' }
+        $maintenanceReceipt=Join-Path $env:ProgramData 'Esterium\Installation'
+        foreach ($pending in @('lan-rotation-pending.json','app-update-pending.json')) {
+            if (Test-Path -LiteralPath (Join-Path $maintenanceReceipt $pending)) { throw 'Pending maintenance requires reconciliation before applying.' }
+        }
+    }
+
+
 if($UnsignedDisposableCIFixture -and (
    $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:ESTERIUM_SCM_DISPOSABLE_CI -ne '1' -or $env:ESTERIUM_UNINSTALL_DISPOSABLE_CI -ne '1')){
@@ -63,6 +85,11 @@ foreach($dir in @($ActivationReceiptDir,$ReadinessReceiptDir,$ReceiptArchiveDir)
 }
 $activationDir=[IO.Path]::GetFullPath($ActivationReceiptDir).TrimEnd('\')
 $receiptPath=Join-Path $activationDir 'installation-ready.json'
+if ($Apply) {
+    foreach ($pending in @('lan-rotation-pending.json','app-update-pending.json')) {
+        if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $receiptPath) $pending)) { throw 'Pending maintenance requires reconciliation before applying.' }
+    }
+}
 $receipt=Get-Content -LiteralPath $receiptPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
 if($receipt.kind -cne 'ESTERIUM_LOCAL_INSTALL_ACTIVATION' -or [int]$receipt.schemaVersion -ne 1 -or
    $receipt.releaseManifestSHA256 -cne $manifestHash -or $receipt.erpService -cne 'EsteriumERP' -or
@@ -175,3 +202,9 @@ Write-Output "PASS: installation receipts archived at $archive."
 Write-Output 'PRESERVED: PostgreSQL/Garnet services and data, ProgramData credentials/TLS, SQL/fiscal data, backups and update rollback bundles.'
 Write-Output 'Review dependency services separately; this conservative uninstall does not stop or delete them.'
 
+} finally {
+    if ($null -ne $maintenanceMutex) {
+        try { if ($maintenanceHeld) { $maintenanceMutex.ReleaseMutex() } }
+        finally { $maintenanceMutex.Dispose() }
+    }
+}

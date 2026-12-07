@@ -28,6 +28,28 @@ param(
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'LAN maintenance requires Windows.' }
+# Serialize the supported maintenance entrypoints, including their preflight
+# and rollback. The existing LANRotation mutex name is retained for compatibility.
+$maintenanceMutex=$null
+$maintenanceHeld=$false
+try {
+    if ($Apply) {
+        $maintenancePrincipal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not $maintenancePrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Administrator elevation required for maintenance.' }
+        $maintenanceMutex=[Threading.Mutex]::new($false,'Global\EsteriumERP-LANRotation')
+        try { $maintenanceHeld=$maintenanceMutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] {
+            $maintenanceHeld=$true
+            throw 'Abandoned maintenance mutex; inspect installation and journals before retry.'
+        }
+        if (-not $maintenanceHeld) { throw 'Another Esterium maintenance operation is active.' }
+        $maintenanceReceipt=Join-Path $env:ProgramData 'Esterium\Installation'
+        foreach ($pending in @('lan-rotation-pending.json','app-update-pending.json')) {
+            if (Test-Path -LiteralPath (Join-Path $maintenanceReceipt $pending)) { throw 'Pending maintenance requires reconciliation before applying.' }
+        }
+    }
+
+
 $install=[IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $data=[IO.Path]::GetFullPath((Join-Path $env:ProgramData 'Esterium')).TrimEnd('\')
 $receiptDir=Join-Path $data 'Installation'
@@ -254,11 +276,7 @@ if (-not $Apply) {
     else { Write-Output 'PLAN: same-port rotation preflight passed; no service or files changed.' }
     return
 }
-$lock=[Threading.Mutex]::new($false,'Global\EsteriumERP-LANRotation')
-$held=$false
-try {
-    $held=$lock.WaitOne(0)
-    if (-not $held) { throw 'Another LAN maintenance operation is active.' }
+
     if ((Test-Path -LiteralPath $journal) -or (Test-Path -LiteralPath (Join-Path $receiptDir 'app-update-pending.json'))) { throw 'Pending rotation requires manual reconciliation.' }
     $fresh=(& $baselineScript -InstallDir $install -ReceiptDir $receiptDir -ApprovedManifestSHA256 $ApprovedManifestSHA256) | ConvertFrom-Json
     $expectedState=if ($RecoverExpired) { 'Stopped' } else { 'Running' }
@@ -374,7 +392,10 @@ try {
         if ($RecoverExpired) { throw 'RECOVERY_REQUIRED: original stopped configuration restored; expired HTTPS unavailable; pending journal retained.' }
         throw 'Rotation refused; original HTTPS configuration restored and ready.'
     }
+
 } finally {
-    if ($held) { $lock.ReleaseMutex() }
-    $lock.Dispose()
+    if ($null -ne $maintenanceMutex) {
+        try { if ($maintenanceHeld) { $maintenanceMutex.ReleaseMutex() } }
+        finally { $maintenanceMutex.Dispose() }
+    }
 }

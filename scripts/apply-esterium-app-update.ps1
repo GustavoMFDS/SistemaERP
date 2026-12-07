@@ -21,6 +21,28 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'Windows is required for an Esterium app update.' }
+# Serialize the supported maintenance entrypoints, including their preflight
+# and rollback. The existing LANRotation mutex name is retained for compatibility.
+$maintenanceMutex=$null
+$maintenanceHeld=$false
+try {
+    if ($Apply) {
+        $maintenancePrincipal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not $maintenancePrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Administrator elevation required for maintenance.' }
+        $maintenanceMutex=[Threading.Mutex]::new($false,'Global\EsteriumERP-LANRotation')
+        try { $maintenanceHeld=$maintenanceMutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] {
+            $maintenanceHeld=$true
+            throw 'Abandoned maintenance mutex; inspect installation and journals before retry.'
+        }
+        if (-not $maintenanceHeld) { throw 'Another Esterium maintenance operation is active.' }
+        $maintenanceReceipt=Join-Path $env:ProgramData 'Esterium\Installation'
+        foreach ($pending in @('lan-rotation-pending.json','app-update-pending.json')) {
+            if (Test-Path -LiteralPath (Join-Path $maintenanceReceipt $pending)) { throw 'Pending maintenance requires reconciliation before applying.' }
+        }
+    }
+
+
 if ($UnsignedDisposableCIFixture -and (
     $env:GITHUB_ACTIONS -ne 'true' -or
     $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
@@ -270,5 +292,12 @@ try {
 } finally {
     if (-not $oldMoved -and (Test-Path -LiteralPath $staging)) {
         Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+} finally {
+    if ($null -ne $maintenanceMutex) {
+        try { if ($maintenanceHeld) { $maintenanceMutex.ReleaseMutex() } }
+        finally { $maintenanceMutex.Dispose() }
     }
 }

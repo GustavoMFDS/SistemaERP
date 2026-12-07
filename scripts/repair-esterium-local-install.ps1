@@ -29,6 +29,28 @@ function Test-ExactFirewallRemoteScope([string[]]$Actual,[string]$Expected){
     return $false
 }
 if($env:OS -ne 'Windows_NT'){throw 'Esterium repair requires Windows.'}
+# Serialize the supported maintenance entrypoints, including their preflight
+# and rollback. The existing LANRotation mutex name is retained for compatibility.
+$maintenanceMutex=$null
+$maintenanceHeld=$false
+try {
+    if ($Apply) {
+        $maintenancePrincipal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not $maintenancePrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Administrator elevation required for maintenance.' }
+        $maintenanceMutex=[Threading.Mutex]::new($false,'Global\EsteriumERP-LANRotation')
+        try { $maintenanceHeld=$maintenanceMutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] {
+            $maintenanceHeld=$true
+            throw 'Abandoned maintenance mutex; inspect installation and journals before retry.'
+        }
+        if (-not $maintenanceHeld) { throw 'Another Esterium maintenance operation is active.' }
+        $maintenanceReceipt=Join-Path $env:ProgramData 'Esterium\Installation'
+        foreach ($pending in @('lan-rotation-pending.json','app-update-pending.json')) {
+            if (Test-Path -LiteralPath (Join-Path $maintenanceReceipt $pending)) { throw 'Pending maintenance requires reconciliation before applying.' }
+        }
+    }
+
+
 if($UnsignedDisposableCIFixture -and (
    $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
    $env:ESTERIUM_SCM_DISPOSABLE_CI -ne '1' -or $env:ESTERIUM_REPAIR_DISPOSABLE_CI -ne '1')){
@@ -62,6 +84,11 @@ if(-not $bundleRoot.StartsWith($programDataRoot,[StringComparison]::OrdinalIgnor
     throw 'Activation receipt must remain under ProgramData\Esterium.'
 }
 $receiptPath=Join-Path $bundleRoot 'installation-ready.json'
+if ($Apply) {
+    foreach ($pending in @('lan-rotation-pending.json','app-update-pending.json')) {
+        if (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $receiptPath) $pending)) { throw 'Pending maintenance requires reconciliation before applying.' }
+    }
+}
 $receiptInfo=Get-Item -LiteralPath $receiptPath -Force -ErrorAction Stop
 if($receiptInfo.PSIsContainer -or ($receiptInfo.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){
     throw 'Activation receipt must be a physical file.'
@@ -331,3 +358,9 @@ try{
     }
 }
 
+} finally {
+    if ($null -ne $maintenanceMutex) {
+        try { if ($maintenanceHeld) { $maintenanceMutex.ReleaseMutex() } }
+        finally { $maintenanceMutex.Dispose() }
+    }
+}
