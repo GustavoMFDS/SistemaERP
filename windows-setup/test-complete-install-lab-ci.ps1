@@ -29,7 +29,7 @@ $tempRoot = [IO.Path]::GetFullPath((Join-Path $env:RUNNER_TEMP ('esterium-comple
 $bundle = Join-Path $tempRoot 'bundle'
 $vendor = Join-Path $tempRoot 'vendor'
 $evidence = Join-Path $env:RUNNER_TEMP 'esterium-full-install-evidence'
-$labHost = 'esterium.ci.invalid'
+$labHost = 'esterium-ci.home.arpa'
 $httpsPort = 0
 $postgresPort = 0
 $garnetPort = 0
@@ -38,6 +38,8 @@ $hostFile = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
 $hostOriginalLength = -1L
 $hostAppendBytes = $null
 $signer = $null
+$pkiProcess=$null
+$pkiTrustThumb=''
 $httpsCertificate = $null
 $signerThumbprint = ''
 $httpsThumbprint = ''
@@ -610,7 +612,7 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
         throw 'The first install did not create its expected all-users HTTPS shortcut.'
     }
     Write-Output ('PASS: signed coordinator installed '+$(if($PostgresBinaryZip){'official ZIP PostgreSQL'}else{'EDB PostgreSQL'})+', protected DB secrets, Garnet TLS/ACL/AOF, schema, first admin, ERP, HTTPS, scoped firewall, and shortcut.')
-    & (Join-Path $repo 'scripts\test-esterium-lan-certificate-native-ci.ps1') -ToolPath (Join-Path $bundle 'tools\check-esterium-lan-terminal.ps1') -PrivateAddress $privateAddress -Port $httpsPort -ExpectedSHA256 (Get-FileHash -LiteralPath $httpsCertPath -Algorithm SHA256).Hash
+    & (Join-Path $repo 'scripts\test-esterium-lan-certificate-native-ci.ps1') -ToolPath (Join-Path $bundle 'tools\check-esterium-lan-terminal.ps1') -ServerName $labHost -PrivateAddress $privateAddress -Port $httpsPort -ExpectedSHA256 (Get-FileHash -LiteralPath $httpsCertPath -Algorithm SHA256).Hash
 
     Write-Output 'Installing Playwright browsers and exercising real installed services over trusted HTTPS.'
     Push-Location (Join-Path $repo 'web')
@@ -752,6 +754,232 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     Wait-ERPReady $httpsPort 60
     Assert-AdminLogin $origin
     Write-Output 'PASS: signed rotation refused untrusted new TLS identity, restored exact receipt/shortcut, original login and firewall.'
+
+    # Corrective fixture: hosted disposable services only. Never change time,
+    # never disable trust/revocation checking, never export an installed key.
+    $expiredDir=Join-Path $env:ProgramData 'Esterium\Secrets\ExpiredRecoveryCI'
+    if(Test-Path -LiteralPath $expiredDir){throw 'Unexpected expired fixture directory.'}
+    [IO.Directory]::CreateDirectory($expiredDir)|Out-Null
+    & icacls.exe $expiredDir '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)RX' | Out-Null
+    if($LASTEXITCODE -ne 0){throw 'Could not protect corrective fixture directory.'}
+    $expiredCert=Join-Path $expiredDir 'expired.pem'
+    $expiredKey=Join-Path $expiredDir 'expired.key'
+    $replacementCert=Join-Path $expiredDir 'replacement.pem'
+    $replacementKey=Join-Path $expiredDir 'replacement.key'
+    $replacementRoot=Join-Path $expiredDir 'root.pem'
+    $rootRSA=[Security.Cryptography.RSA]::Create(2048)
+    $oldRSA=[Security.Cryptography.RSA]::Create(2048)
+    $newRSA=[Security.Cryptography.RSA]::Create(2048)
+    $rootFixture=$null;$oldFixture=$null;$newFixture=$null
+    try {
+        $hashAlgorithm=[Security.Cryptography.HashAlgorithmName]::SHA256
+        $padding=[Security.Cryptography.RSASignaturePadding]::Pkcs1
+        $now=[DateTimeOffset]::UtcNow
+        $req=[Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=Esterium disposable corrective fixture root',$rootRSA,$hashAlgorithm,$padding)
+        $req.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true,$false,0,$true))
+        $req.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign,$true))
+        $rootFixture=$req.CreateSelfSigned($now.AddDays(-7),$now.AddDays(7))
+        function New-CorrectiveLeaf($RSA,[DateTimeOffset]$Begin,[DateTimeOffset]$End,[byte]$Serial) {
+            $r=[Security.Cryptography.X509Certificates.CertificateRequest]::new(('CN='+$labHost),$RSA,$hashAlgorithm,$padding)
+            $san=[Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+            $san.AddDnsName($labHost)
+            $r.CertificateExtensions.Add($san.Build())
+            $r.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false,$false,0,$true))
+            $eku=[Security.Cryptography.OidCollection]::new()
+            $null=$eku.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
+            $r.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($eku,$true))
+            return $r.Create($rootFixture,$Begin,$End,[byte[]]@($Serial))
+        }
+        $oldFixture=New-CorrectiveLeaf $oldRSA $now.AddDays(-3) $now.AddDays(-1) 11
+        $newFixture=New-CorrectiveLeaf $newRSA $now.AddMinutes(-5) $now.AddDays(1) 12
+        [IO.File]::WriteAllText($expiredCert,(ConvertTo-Pem 'CERTIFICATE' $oldFixture.RawData),[Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($replacementCert,(ConvertTo-Pem 'CERTIFICATE' $newFixture.RawData),[Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($replacementRoot,(ConvertTo-Pem 'CERTIFICATE' $rootFixture.RawData),[Text.UTF8Encoding]::new($false))
+        foreach($pair in @(@{RSA=$oldRSA;Path=$expiredKey},@{RSA=$newRSA;Path=$replacementKey})){
+            $bytes=$pair.RSA.ExportPkcs8PrivateKey()
+            try{[IO.File]::WriteAllText($pair.Path,(ConvertTo-Pem 'PRIVATE KEY' $bytes),[Text.UTF8Encoding]::new($false))}
+            finally{[Array]::Clear($bytes,0,$bytes.Length)}
+        }
+        $replacementPin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($newFixture.RawData))
+        if(Test-Path -LiteralPath ('Cert:\LocalMachine\Root\'+$rootFixture.Thumbprint)){throw 'Corrective negative fixture root unexpectedly trusted.'}
+    }finally{
+        foreach($c in @($oldFixture,$newFixture,$rootFixture)){if($null -ne $c){$c.Dispose()}}
+        $rootRSA.Dispose();$oldRSA.Dispose();$newRSA.Dispose()
+    }
+
+    $ciRegistry='HKLM:\SYSTEM\CurrentControlSet\Services\EsteriumERP'
+    $ciOriginal=@((Get-ItemProperty -LiteralPath $ciRegistry -Name Environment).Environment)
+    $ciExpired=@(foreach($entry in $ciOriginal){
+        if($entry.StartsWith('ESTERIUM_TLS_CERT_FILE=',[StringComparison]::Ordinal)){'ESTERIUM_TLS_CERT_FILE='+$expiredCert}
+        elseif($entry.StartsWith('ESTERIUM_TLS_KEY_FILE=',[StringComparison]::Ordinal)){'ESTERIUM_TLS_KEY_FILE='+$expiredKey}
+        else{$entry}
+    })
+    if($ciOriginal.Count -ne $ciExpired.Count -or @($ciExpired | Where-Object {$_ -ceq ('ESTERIUM_TLS_CERT_FILE='+$expiredCert)}).Count -ne 1 -or @($ciExpired | Where-Object {$_ -ceq ('ESTERIUM_TLS_KEY_FILE='+$expiredKey)}).Count -ne 1){throw 'Corrective fixture environment guard failed.'}
+    $ciPending=Join-Path (Split-Path -Parent $activationReceiptPath) 'lan-rotation-pending.json'
+    if(Test-Path -LiteralPath $ciPending){throw 'Unexpected pending journal before corrective fixture.'}
+    $ciReceipt=(Get-FileHash -LiteralPath $activationReceiptPath -Algorithm SHA256).Hash
+    $ciShortcut=(Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash
+    $correctiveArgs=$rotationArgs.Clone()
+    $correctiveArgs.NewOrigin=$origin
+    $correctiveArgs.NewCertificateFile=$replacementCert
+    $correctiveArgs.NewKeyFile=$replacementKey
+    $correctiveArgs.ApprovedRootFile=$replacementRoot
+    $correctiveArgs.NewLeafSHA256=$replacementPin
+    $correctiveArgs.ApprovedRootFileSHA256=(Get-FileHash -LiteralPath $replacementRoot -Algorithm SHA256).Hash
+    $ciPg=(Get-CimInstance Win32_Service -Filter "Name='EsteriumPostgreSQL16'").ProcessId
+    $ciGarnet=(Get-CimInstance Win32_Service -Filter "Name='EsteriumGarnet'").ProcessId
+    $runningRefused=$false
+    try{& $rotate @correctiveArgs -RecoverExpired | Out-Null}catch{$runningRefused=$_.Exception.Message -match 'stopped baseline service'}
+    if(-not $runningRefused){throw 'Corrective mode accepted a running baseline.'}
+    Stop-Service -Name EsteriumERP -ErrorAction Stop
+    (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
+    Set-ItemProperty -LiteralPath $ciRegistry -Name Environment -Value ([string[]]$ciExpired) -ErrorAction Stop
+    # Invoke the real signed service so SCM reports the genuine TLS error,
+    # not a fabricated service status or simulated exit code.
+    try{Start-Service EsteriumERP -ErrorAction Stop}catch{}
+    (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
+    $ciSvc=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'"
+    if($ciSvc.ExitCode -ne 1066 -or $ciSvc.ServiceSpecificExitCode -ne 11){throw 'Expired certificate did not produce real SCM TLS failure 1066/11.'}
+    $correctivePlan=@(& $rotate @correctiveArgs -RecoverExpired) -join ' '
+    if($correctivePlan -notmatch 'PLAN: expired HTTPS recovery preflight passed'){throw 'Corrective PLAN did not pass.'}
+    if((Test-Path -LiteralPath $ciPending) -or (Get-FileHash -LiteralPath $activationReceiptPath -Algorithm SHA256).Hash -ne $ciReceipt -or (Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash -ne $ciShortcut -or (Get-Service EsteriumERP).Status -ne 'Stopped'){throw 'Corrective PLAN changed baseline.'}
+    $noConfirm=$false
+    try{& $rotate @correctiveArgs -RecoverExpired -Apply | Out-Null}catch{$noConfirm=$_.Exception.Message -match 'explicit maintenance confirmation'}
+    if(-not $noConfirm){throw 'Corrective Apply failed to require explicit maintenance confirmation.'}
+    $correctiveRollback=$false
+    try{& $rotate @correctiveArgs -RecoverExpired -Apply -ConfirmMaintenance | Out-Null}
+    catch{$correctiveRollback=$_.Exception.Message -ceq 'RECOVERY_REQUIRED: original stopped configuration restored; expired HTTPS unavailable; pending journal retained.'}
+    if(-not $correctiveRollback -or !(Test-Path -LiteralPath $ciPending) -or (Get-Service EsteriumERP).Status -ne 'Stopped'){throw 'Corrective negative Apply did not produce safe stopped recovery.'}
+    $ciRecord=Get-Content -LiteralPath $ciPending -Raw|ConvertFrom-Json
+    if($ciRecord.mode -cne 'expired-recovery' -or $ciRecord.intent -cne 'original-stopped-configuration-restored'){throw 'Corrective recovery journal not finalized to stopped state.'}
+    if($ciRecord.failedIntent -notin @('verify-readiness','verify-pinned-terminal')){throw 'Corrective negative Apply did not reach trusted HTTPS verification.'}
+    $ciActual=@((Get-ItemProperty -LiteralPath $ciRegistry -Name Environment).Environment)
+    if($ciActual.Count -ne $ciExpired.Count -or @(Compare-Object $ciActual $ciExpired -CaseSensitive -SyncWindow 0).Count -ne 0 -or (Get-FileHash -LiteralPath $activationReceiptPath -Algorithm SHA256).Hash -ne $ciReceipt -or (Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash -ne $ciShortcut){throw 'Corrective rollback did not preserve original metadata.'}
+    Assert-FirewallRule $httpsPort $remoteScope
+    if((Get-CimInstance Win32_Service -Filter "Name='EsteriumPostgreSQL16'").ProcessId -ne $ciPg -or (Get-CimInstance Win32_Service -Filter "Name='EsteriumGarnet'").ProcessId -ne $ciGarnet){throw 'Corrective fixture changed dependency processes.'}
+    $retryRefused=$false
+    try{& $rotate @correctiveArgs -RecoverExpired | Out-Null}catch{$retryRefused=$_.Exception.Message -match 'Pending maintenance journal'}
+    if(-not $retryRefused){throw 'Corrective retry was not blocked by pending journal.'}
+    Write-Output 'PASS: native expired TLS admission, read-only PLAN, explicit Apply, untrusted replacement rollback, stopped state, pending journal, retry refusal and preserved dependencies.'
+    # Fixture-only reconciliation after all negative assertions. The original
+    # trusted lab identity is not the expired baseline; it was retained by CI
+    # before injecting the expired pair. Never use this as a product recovery path.
+    Set-ItemProperty -LiteralPath $ciRegistry -Name Environment -Value ([string[]]$ciOriginal) -ErrorAction Stop
+    [IO.File]::Move($ciPending,(Join-Path (Split-Path -Parent $activationReceiptPath) ('lan-rotation-ci-reconciled-'+[Guid]::NewGuid().ToString('N')+'.json')))
+    Start-Service EsteriumERP -ErrorAction Stop
+    Wait-ERPReady $httpsPort 60
+    Assert-AdminLogin $origin
+    # Positive corrective acceptance, on the same guarded disposable CI VM.
+    # Only an ephemeral fixture CA is trusted; never change revocation policy.
+    $pkiDir=Join-Path $env:ProgramData 'Esterium\Secrets\CorrectiveTrustedCI'
+    if(Test-Path -LiteralPath $pkiDir){throw 'Unexpected trusted fixture directory.'}
+    [IO.Directory]::CreateDirectory($pkiDir)|Out-Null
+    & icacls.exe $pkiDir '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)RX' | Out-Null
+    if($LASTEXITCODE -ne 0){throw 'Could not protect trusted fixture directory.'}
+    $pkiExe=Join-Path $tempRoot 'corrective-pki-fixture.exe'
+    $pkiSource=Join-Path $repo 'windows-setup\fixtures\expired-recovery-pki'
+    $savedModule=$env:GO111MODULE
+    Push-Location $pkiSource
+    try{
+        $env:GO111MODULE='off'
+        & go test -count=1 .
+        if($LASTEXITCODE -ne 0){throw 'CRL fixture unit tests failed.'}
+        & go build -o $pkiExe .
+        if($LASTEXITCODE -ne 0){throw 'CRL fixture build failed.'}
+    }finally{
+        if($null -eq $savedModule){Remove-Item Env:GO111MODULE -ErrorAction SilentlyContinue}else{$env:GO111MODULE=$savedModule}
+        Pop-Location
+    }
+    $pkiProcess=Start-Process -FilePath $pkiExe -ArgumentList @('-dir',('"'+$pkiDir+'"'),'-host',$labHost) -PassThru -WindowStyle Hidden
+    $pkiReady=Join-Path $pkiDir 'ready.json'
+    $pkiUntil=[DateTime]::UtcNow.AddSeconds(20)
+    do {
+        $pkiProcess.Refresh()
+        if($pkiProcess.HasExited){throw 'CRL fixture exited before readiness.'}
+        if(Test-Path -LiteralPath $pkiReady){break}
+        Start-Sleep -Milliseconds 100
+    }while([DateTime]::UtcNow -lt $pkiUntil)
+    if(!(Test-Path -LiteralPath $pkiReady)){throw 'CRL fixture readiness timed out.'}
+    $pkiReport=Get-Content -LiteralPath $pkiReady -Raw|ConvertFrom-Json
+    if($pkiReport.host -cne $labHost -or $pkiReport.crlURL -cnotmatch '^http://127\.0\.0\.1:[0-9]{1,5}/issuer\.crl$'){throw 'Unexpected fixture receipt.'}
+    $pkiRoot=Join-Path $pkiDir 'root.cer'
+    $pkiRootPem=Join-Path $pkiDir 'root.pem'
+    if((Get-FileHash -LiteralPath $pkiRoot -Algorithm SHA256).Hash -ine $pkiReport.rootDERSHA256 -or (Get-FileHash -LiteralPath $pkiRootPem -Algorithm SHA256).Hash -ine $pkiReport.rootFileSHA256){throw 'Fixture root pin mismatch.'}
+    $crlCopy=Join-Path $tempRoot 'fixture-crl.der'
+    $downloaded=$false
+    do {
+        try{Invoke-WebRequest -Uri $pkiReport.crlURL -MaximumRedirection 0 -TimeoutSec 3 -OutFile $crlCopy -ErrorAction Stop;$downloaded=$true}catch{Start-Sleep -Milliseconds 150}
+    }while(!$downloaded -and [DateTime]::UtcNow -lt $pkiUntil)
+    if(!$downloaded -or (Get-FileHash -LiteralPath $crlCopy -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $pkiDir 'issuer.crl') -Algorithm SHA256).Hash){throw 'CRL retrieval or byte verification failed.'}
+    $rootObject=[Security.Cryptography.X509Certificates.X509Certificate2]::new($pkiRoot)
+    try{
+        $candidateThumb=$rootObject.Thumbprint.ToUpperInvariant()
+        if(Test-Path -LiteralPath ('Cert:\LocalMachine\Root\'+$candidateThumb)){throw 'Fixture CA unexpectedly pre-trusted.'}
+        $pkiTrustThumb=$candidateThumb
+        Import-Certificate -FilePath $pkiRoot -CertStoreLocation 'Cert:\LocalMachine\Root' -ErrorAction Stop|Out-Null
+        if(!(Test-Path -LiteralPath ('Cert:\LocalMachine\Root\'+$pkiTrustThumb))){throw 'Fixture CA trust installation failed.'}
+    }finally{$rootObject.Dispose()}
+    foreach($case in @(@{Name='good';Pin=$pkiReport.goodLeafSHA256;Revoked=$false},@{Name='revoked';Pin=$pkiReport.revokedLeafSHA256;Revoked=$true})){
+        $leafPem=[IO.File]::ReadAllText((Join-Path $pkiDir ($case.Name+'.pem')))
+        $leafDer=[Convert]::FromBase64String(($leafPem -replace '-----BEGIN CERTIFICATE-----|-----END CERTIFICATE-----|\s',''))
+        $leaf=[Security.Cryptography.X509Certificates.X509Certificate2]::new($leafDer)
+        $chain=[Security.Cryptography.X509Certificates.X509Chain]::new()
+        try{
+            if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($leaf.RawData)) -ine $case.Pin){throw 'Fixture leaf pin mismatch.'}
+            $chain.ChainPolicy.RevocationMode=[Security.Cryptography.X509Certificates.X509RevocationMode]::Online
+            $chain.ChainPolicy.RevocationFlag=[Security.Cryptography.X509Certificates.X509RevocationFlag]::ExcludeRoot
+            $chain.ChainPolicy.VerificationFlags=[Security.Cryptography.X509Certificates.X509VerificationFlags]::NoFlag
+            $chain.ChainPolicy.UrlRetrievalTimeout=[TimeSpan]::FromSeconds(12)
+            $valid=$chain.Build($leaf)
+            $flags=[Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NoError
+            foreach($status in $chain.ChainStatus){$flags=$flags -bor $status.Status}
+            if($case.Revoked){
+                if($valid -or $flags -ne [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::Revoked){throw ('Native revocation classification differs: '+$flags)}
+            }elseif(!$valid -or $flags -ne [Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NoError){throw ('Native trusted chain failed: '+$flags)}
+        }finally{$chain.Dispose();$leaf.Dispose()}
+    }
+    Write-Output 'PASS: Windows native online chain validation accepted valid leaf and rejected revoked leaf using signed CRL.'
+    $positiveArgs=$correctiveArgs.Clone()
+    $positiveArgs.NewCertificateFile=Join-Path $pkiDir 'good.pem'
+    $positiveArgs.NewKeyFile=Join-Path $pkiDir 'good.key'
+    $positiveArgs.ApprovedRootFile=$pkiRootPem
+    $positiveArgs.NewLeafSHA256=[string]$pkiReport.goodLeafSHA256
+    $positiveArgs.ApprovedRootFileSHA256=[string]$pkiReport.rootFileSHA256
+    Stop-Service EsteriumERP -ErrorAction Stop
+    (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
+    Set-ItemProperty -LiteralPath $ciRegistry -Name Environment -Value ([string[]]$ciExpired) -ErrorAction Stop
+    try{Start-Service EsteriumERP -ErrorAction Stop}catch{}
+    (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
+    $ciSvc=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'"
+    if($ciSvc.ExitCode -ne 1066 -or $ciSvc.ServiceSpecificExitCode -ne 11){throw 'Positive fixture did not reproduce genuine expired TLS failure.'}
+    $positivePlan=@(& $rotate @positiveArgs -RecoverExpired) -join ' '
+    if($positivePlan -notmatch 'PLAN: expired HTTPS recovery preflight passed'){throw 'Positive corrective PLAN failed.'}
+    $receiptRoot=Split-Path -Parent $activationReceiptPath
+    $priorCommits=@(Get-ChildItem -LiteralPath $receiptRoot -Filter 'lan-rotation-committed-*.json' -File|ForEach-Object Name)
+    $positiveApply=@(& $rotate @positiveArgs -RecoverExpired -Apply -ConfirmMaintenance) -join ' '
+    if($positiveApply -notmatch 'PASS: expired HTTPS recovery committed' -or (Test-Path -LiteralPath $ciPending) -or (Get-Service EsteriumERP).Status -ne 'Running'){throw 'Positive corrective Apply failed.'}
+    $newCommits=@(Get-ChildItem -LiteralPath $receiptRoot -Filter 'lan-rotation-committed-*.json' -File|Where-Object {$_.Name -notin $priorCommits})
+    if($newCommits.Count -ne 1){throw 'Expected one new committed corrective journal.'}
+    $committedRecord=Get-Content -LiteralPath $newCommits[0].FullName -Raw|ConvertFrom-Json
+    if($committedRecord.mode -cne 'expired-recovery' -or $committedRecord.intent -cne 'commit'){throw 'Corrective commit journal differs.'}
+    $expectedPositive=@(foreach($entry in $ciExpired){
+        if($entry.StartsWith('ESTERIUM_TLS_CERT_FILE=',[StringComparison]::Ordinal)){'ESTERIUM_TLS_CERT_FILE='+$positiveArgs.NewCertificateFile}
+        elseif($entry.StartsWith('ESTERIUM_TLS_KEY_FILE=',[StringComparison]::Ordinal)){'ESTERIUM_TLS_KEY_FILE='+$positiveArgs.NewKeyFile}
+        else{$entry}
+    })
+    $actualPositive=@((Get-ItemProperty -LiteralPath $ciRegistry -Name Environment).Environment)
+    if($expectedPositive.Count -ne $actualPositive.Count -or @(Compare-Object $expectedPositive $actualPositive -CaseSensitive -SyncWindow 0).Count -ne 0 -or (Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash -ne $ciShortcut){throw 'Positive recovery changed unrelated configuration.'}
+    Assert-FirewallRule $httpsPort $remoteScope
+    if((Get-CimInstance Win32_Service -Filter "Name='EsteriumPostgreSQL16'").ProcessId -ne $ciPg -or (Get-CimInstance Win32_Service -Filter "Name='EsteriumGarnet'").ProcessId -ne $ciGarnet){throw 'Positive recovery changed dependency processes.'}
+    Wait-ERPReady $httpsPort 60
+    Assert-AdminLogin $origin
+    $terminalTool=Join-Path $installedTools 'check-esterium-lan-terminal.ps1'
+    & $terminalTool -ERPUrl $origin -ExpectedCertificateSHA256 $positiveArgs.NewLeafSHA256
+    $wrongPinRefused=$false
+    try{& $terminalTool -ERPUrl $origin -ExpectedCertificateSHA256 ('0'*64)|Out-Null}catch{$wrongPinRefused=$_.Exception.Message -match 'pin-mismatch'}
+    if(!$wrongPinRefused){throw 'Recovered HTTPS terminal accepted wrong certificate pin.'}
+    Write-Output 'PASS: signed native positive expired HTTPS recovery, committed journal, strict terminal pin, login, firewall and unchanged dependencies.'
+
     Write-Output 'Testing conservative app uninstall while retaining synthetic dependency data.'
     Stop-Service -Name 'EsteriumERP' -Force -ErrorAction Stop
     (Get-Service -Name 'EsteriumERP').WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(45))
@@ -791,6 +1019,14 @@ finally {
         }
         catch { Write-Warning ('Could not stop disposable lab service ' + $serviceName + '; the hosted VM will be discarded.') }
     }
+    if($null -ne $pkiProcess){
+        try{$pkiProcess.Refresh();if(!$pkiProcess.HasExited){$pkiProcess.Kill();$null=$pkiProcess.WaitForExit(5000)}}finally{$pkiProcess.Dispose()}
+    }
+    if($pkiTrustThumb){
+        $ownedRoot='Cert:\LocalMachine\Root\'+$pkiTrustThumb
+        if(Test-Path -LiteralPath $ownedRoot){Remove-Item -LiteralPath $ownedRoot -Force -ErrorAction SilentlyContinue}
+    }
+
     if ($httpsCertificate) {
         $httpsThumbprint = $httpsCertificate.Thumbprint.ToUpperInvariant()
         foreach ($store in @('Cert:\LocalMachine\My', 'Cert:\LocalMachine\Root', 'Cert:\LocalMachine\TrustedPublisher')) {

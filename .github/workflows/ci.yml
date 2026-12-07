@@ -21,6 +21,17 @@ jobs:
       - name: Verify native SCM stop/shutdown cancellation
         working-directory: backend
         run: go test -v -count=1 -timeout=2m ./cmd/api
+      - name: Verify expired HTTPS policy and corrective transaction model
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\scripts\test-esterium-expired-https-recovery-model.ps1
+          & .\scripts\test-esterium-maintenance-mutex-model.ps1
+          Push-Location backend
+          try {
+            go test -v -count=1 -timeout=2m ./internal/lanrotation ./cmd/lan-tls-preflight
+            if ($LASTEXITCODE -ne 0) { throw 'Expired HTTPS Go tests failed.' }
+          } finally { Pop-Location }
 
   local-built-spa-origin-smoke:
     # Playwright's pinned browser release does not support Ubuntu 26.04.

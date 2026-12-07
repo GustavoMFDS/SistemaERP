@@ -21,12 +21,35 @@ param(
     [ValidateRange(1,65535)][int]$GarnetPort=6379,
     [ValidateRange(10,90)][int]$ReadinessTimeoutSeconds=90,
     [string]$NewTrustedRemoteAddress='',
+    [switch]$RecoverExpired,
     [switch]$Apply,
     [switch]$ConfirmMaintenance
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 if ($env:OS -ne 'Windows_NT') { throw 'LAN maintenance requires Windows.' }
+# Serialize the supported maintenance entrypoints, including their preflight
+# and rollback. The existing LANRotation mutex name is retained for compatibility.
+$maintenanceMutex=$null
+$maintenanceHeld=$false
+try {
+    if ($Apply) {
+        $maintenancePrincipal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+        if (-not $maintenancePrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Administrator elevation required for maintenance.' }
+        $maintenanceMutex=[Threading.Mutex]::new($false,'Global\EsteriumERP-LANRotation')
+        try { $maintenanceHeld=$maintenanceMutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] {
+            $maintenanceHeld=$true
+            throw 'Abandoned maintenance mutex; inspect installation and journals before retry.'
+        }
+        if (-not $maintenanceHeld) { throw 'Another Esterium maintenance operation is active.' }
+        $maintenanceReceipt=Join-Path $env:ProgramData 'Esterium\Installation'
+        foreach ($pending in @('lan-rotation-pending.json','app-update-pending.json')) {
+            if (Test-Path -LiteralPath (Join-Path $maintenanceReceipt $pending)) { throw 'Pending maintenance requires reconciliation before applying.' }
+        }
+    }
+
+
 $install=[IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
 $data=[IO.Path]::GetFullPath((Join-Path $env:ProgramData 'Esterium')).TrimEnd('\')
 $receiptDir=Join-Path $data 'Installation'
@@ -157,6 +180,49 @@ function Start-ERP {
     (Get-Service EsteriumERP).WaitForStatus('Running',[TimeSpan]::FromSeconds(45))
 }
 
+function Get-ExpiredAdmission($Baseline) {
+    if ($Baseline.serviceState -cne 'Stopped' -or $authority -cne [string]$Baseline.allowedOrigin -or
+        $newScope -cne $oldScope -or $NewOrigin -cne $authority) { throw 'Expired recovery requires stopped service and unchanged canonical origin/scope.' }
+    $svc=@(Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'")
+    if ($svc.Count -ne 1 -or $svc[0].State -cne 'Stopped' -or
+        $svc[0].ExitCode -ne 1066 -or $svc[0].ServiceSpecificExitCode -ne 11) { throw 'Expired recovery requires stopped TLS failure (1066/11).' }
+    $envMap=Read-ManagedEnvironment
+    $oldCert=Assert-ProtectedTLS ([string]$envMap['ESTERIUM_TLS_CERT_FILE']) $true
+    $oldKey=Assert-ProtectedTLS ([string]$envMap['ESTERIUM_TLS_KEY_FILE']) $true
+    if ($cert -in @($oldCert,$oldKey) -or $key -in @($oldCert,$oldKey) -or $root -in @($oldCert,$oldKey)) { throw 'Recovery requires distinct new protected TLS files.' }
+    # Capture hashes in memory only; never output key hashes or registry contents.
+    $before=@(foreach($path in @($oldCert,$oldKey,$cert,$key,$root)) {
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    })
+    & $preflight -origin $authority -port $Baseline.httpsPort -cert-file $cert -key-file $key -root-file $root -leaf-sha256 $NewLeafSHA256 -root-file-sha256 $ApprovedRootFileSHA256 -require-issuer-lifetime -expired-baseline-cert-file $oldCert -expired-baseline-scope $oldScope -expired-baseline-service-state $svc[0].State -expired-baseline-win32-exit $svc[0].ExitCode -expired-baseline-service-exit $svc[0].ServiceSpecificExitCode | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Expired TLS recovery preflight refused.' }
+    $after=@(foreach($path in @($oldCert,$oldKey,$cert,$key,$root)) {
+        (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    })
+    if (($before -join '|') -cne ($after -join '|')) { throw 'TLS inputs changed during preflight.' }
+    return [pscustomobject]@{environment=$envMap; hashes=($after -join '|')}
+}
+function Assert-SameEnvironment([hashtable]$Expected,[hashtable]$Actual) {
+    if ($Expected.Count -ne $Actual.Count) { throw 'Service environment changed.' }
+    foreach ($name in $Expected.Keys) {
+        if (-not $Actual.ContainsKey($name) -or [string]$Actual[$name] -cne [string]$Expected[$name]) { throw 'Service environment changed.' }
+    }
+}
+function Set-RecoveryIntent([string]$Phase) {
+    if (-not $RecoverExpired) { return }
+    $record.intent=$Phase
+    Replace-Bytes $journal ($utf8.GetBytes(($record | ConvertTo-Json -Depth 5)))
+}
+function Try-RecordRollbackIntent([string]$Phase) {
+    try { Set-RecoveryIntent $Phase; return $true }
+    catch { return $false }
+}
+function Get-BytesSHA256([byte[]]$Bytes) {
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace('-','') }
+    finally { $sha.Dispose() }
+}
+
 if ($Apply) {
     if (-not $ConfirmMaintenance -or $TrustedPublisherThumbprint -cnotmatch '^[a-fA-F0-9]{40}$') {
         throw 'Apply requires explicit maintenance confirmation and approved publisher.'
@@ -173,7 +239,8 @@ if ($Apply) {
 }
 if ((Test-Path -LiteralPath $journal) -or (Test-Path -LiteralPath (Join-Path $receiptDir 'app-update-pending.json'))) { throw 'Pending maintenance journal exists; reconcile before retry.' }
 $baseline=(& $baselineScript -InstallDir $install -ReceiptDir $receiptDir -ApprovedManifestSHA256 $ApprovedManifestSHA256) | ConvertFrom-Json
-if ($baseline.serviceState -cne 'Running') { throw 'Rotation requires an active baseline service.' }
+if (-not $RecoverExpired -and $baseline.serviceState -cne 'Running') { throw 'Rotation requires an active baseline service.' }
+if ($RecoverExpired -and $baseline.serviceState -cne 'Stopped') { throw 'Expired recovery requires a stopped baseline service.' }
 $newUri=$null
 if (-not [Uri]::TryCreate($NewOrigin,[UriKind]::Absolute,[ref]$newUri) -or
     $newUri.HostNameType -ne 'Dns' -or $newUri.Host -match '(?i)\.(example|invalid|test)$' -or
@@ -186,34 +253,50 @@ $cert=Assert-ProtectedTLS $NewCertificateFile $true
 $key=Assert-ProtectedTLS $NewKeyFile $true
 $root=Assert-ProtectedTLS $ApprovedRootFile $false
 if ($cert -eq $key -or $cert -eq $root -or $key -eq $root) { throw 'Distinct TLS files required.' }
-& $preflight -origin $NewOrigin -port $baseline.httpsPort -cert-file $cert -key-file $key -root-file $root -leaf-sha256 $NewLeafSHA256 -root-file-sha256 $ApprovedRootFileSHA256 | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'New TLS identity preflight refused.' }
-$localIPs=@(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object IPAddress)
-$resolved=@([Net.Dns]::GetHostAddresses($newUri.DnsSafeHost))
-if ($resolved.Count -eq 0) { throw 'New origin DNS did not resolve.' }
-foreach ($address in $resolved) {
-    $v=$address.GetAddressBytes()
-    if ($address.AddressFamily -ne 'InterNetwork' -or
-        -not (($v[0] -eq 10) -or ($v[0] -eq 172 -and $v[1] -ge 16 -and $v[1] -le 31) -or ($v[0] -eq 192 -and $v[1] -eq 168)) -or
-        $address.ToString() -notin $localIPs) { throw 'New origin must resolve exclusively to this server private IPv4 addresses.' }
+if ($RecoverExpired) {
+    $expiredAdmission=Get-ExpiredAdmission $baseline
+} else {
+    & $preflight -origin $NewOrigin -port $baseline.httpsPort -cert-file $cert -key-file $key -root-file $root -leaf-sha256 $NewLeafSHA256 -root-file-sha256 $ApprovedRootFileSHA256 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'New TLS identity preflight refused.' }
 }
+function Assert-OriginDNS {
+    $localIPs=@(Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object IPAddress)
+    $resolved=@([Net.Dns]::GetHostAddresses($newUri.DnsSafeHost))
+    if ($resolved.Count -eq 0) { throw 'New origin DNS did not resolve.' }
+    foreach ($address in $resolved) {
+        $v=$address.GetAddressBytes()
+        if ($address.AddressFamily -ne 'InterNetwork' -or
+            -not (($v[0] -eq 10) -or ($v[0] -eq 172 -and $v[1] -ge 16 -and $v[1] -le 31) -or ($v[0] -eq 192 -and $v[1] -eq 168)) -or
+            $address.ToString() -notin $localIPs) { throw 'New origin must resolve exclusively to this server private IPv4 addresses.' }
+    }
+}
+Assert-OriginDNS
 if (-not $Apply) {
-    Write-Output 'PLAN: same-port rotation preflight passed; no service or files changed.'
+    if ($RecoverExpired) { Write-Output 'PLAN: expired HTTPS recovery preflight passed; no service or files changed.' }
+    else { Write-Output 'PLAN: same-port rotation preflight passed; no service or files changed.' }
     return
 }
-$lock=[Threading.Mutex]::new($false,'Global\EsteriumERP-LANRotation')
-$held=$false
-try {
-    $held=$lock.WaitOne(0)
-    if (-not $held) { throw 'Another LAN maintenance operation is active.' }
-    if (Test-Path -LiteralPath $journal) { throw 'Pending rotation requires manual reconciliation.' }
+
+    if ((Test-Path -LiteralPath $journal) -or (Test-Path -LiteralPath (Join-Path $receiptDir 'app-update-pending.json'))) { throw 'Pending rotation requires manual reconciliation.' }
     $fresh=(& $baselineScript -InstallDir $install -ReceiptDir $receiptDir -ApprovedManifestSHA256 $ApprovedManifestSHA256) | ConvertFrom-Json
-    if ($fresh.receiptSHA256 -ne $baseline.receiptSHA256 -or $fresh.shortcutSHA256 -ne $baseline.shortcutSHA256 -or $fresh.serviceState -cne 'Running') {
+    $expectedState=if ($RecoverExpired) { 'Stopped' } else { 'Running' }
+    if ($fresh.receiptSHA256 -ne $baseline.receiptSHA256 -or $fresh.shortcutSHA256 -ne $baseline.shortcutSHA256 -or $fresh.serviceState -cne $expectedState) {
         throw 'Baseline changed during preflight.'
     }
     $oldOrigin=[string]$fresh.allowedOrigin
-    Wait-Ready $oldOrigin
-    $envBefore=Read-ManagedEnvironment
+    if ($RecoverExpired) {
+        Assert-OriginDNS
+        $cert=Assert-ProtectedTLS $NewCertificateFile $true
+        $key=Assert-ProtectedTLS $NewKeyFile $true
+        $root=Assert-ProtectedTLS $ApprovedRootFile $false
+        $lockedAdmission=Get-ExpiredAdmission $fresh
+        Assert-SameEnvironment $expiredAdmission.environment $lockedAdmission.environment
+        if ($expiredAdmission.hashes -cne $lockedAdmission.hashes) { throw 'TLS inputs changed before maintenance.' }
+        $envBefore=$lockedAdmission.environment
+    } else {
+        Wait-Ready $oldOrigin
+        $envBefore=Read-ManagedEnvironment
+    }
     $old=@{}
     foreach ($name in $managed) { $old[$name]=[string]$envBefore[$name] }
     $null=Assert-ProtectedTLS $old['ESTERIUM_TLS_CERT_FILE'] $true
@@ -226,6 +309,11 @@ try {
     $receipt=[Text.Encoding]::UTF8.GetString($receiptBefore) | ConvertFrom-Json
     $shortcut=[string]$receipt.shortcut
     $shortcutBefore=[IO.File]::ReadAllBytes($shortcut)
+    if ($RecoverExpired) {
+        if ((Get-BytesSHA256 $receiptBefore) -ne $fresh.receiptSHA256 -or (Get-BytesSHA256 $shortcutBefore) -ne $fresh.shortcutSHA256) { throw 'Baseline snapshot changed before journal.' }
+        Assert-SameEnvironment $envBefore (Read-ManagedEnvironment)
+        if ((Get-Service EsteriumERP).Status -ne 'Stopped') { throw 'Service state changed before journal.' }
+    }
     $record=[ordered]@{
         kind='ESTERIUM_LAN_ROTATION_PENDING';schemaVersion=1;manifestSHA256=$ApprovedManifestSHA256.ToUpperInvariant()
         oldOrigin=$oldOrigin;newOrigin=$authority;oldValues=$old;newValues=$next
@@ -234,46 +322,80 @@ try {
         shortcutBase64=[Convert]::ToBase64String($shortcutBefore)
         createdUtc=[DateTime]::UtcNow.ToString('o')
     }
+    if ($RecoverExpired) {
+        $record['mode']='expired-recovery'
+        $record['originalServiceState']='Stopped'
+        $record['intent']='prepared'
+    }
     $utf8=[Text.UTF8Encoding]::new($false)
     Write-DurableNew $journal ($utf8.GetBytes(($record | ConvertTo-Json -Depth 5)))
     & icacls.exe $journal '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not explicitly protect pending journal; reconcile before retry.' }
     try {
+        Set-RecoveryIntent 'stop-erp'
         Stop-ERP
+        Set-RecoveryIntent 'switch-scm'
         Set-ManagedEnvironment $next
         if ($newScope -cne $oldScope) { Set-OwnedScope $newScope }
         $receipt.trustedRemoteAddress=$newScope
         $receipt.allowedOrigin=$authority
         $receipt.checkedUtc=[DateTime]::UtcNow.ToString('o')
-        Replace-Bytes $shortcut ($utf8.GetBytes("[InternetShortcut]"+[Environment]::NewLine+'URL='+$authority+[Environment]::NewLine))
+        if (-not $RecoverExpired) { Replace-Bytes $shortcut ($utf8.GetBytes("[InternetShortcut]"+[Environment]::NewLine+'URL='+$authority+[Environment]::NewLine)) }
+        Set-RecoveryIntent 'switch-receipt'
         Replace-Bytes $receiptFile ($utf8.GetBytes(($receipt | ConvertTo-Json -Depth 5)+[Environment]::NewLine))
+        Set-RecoveryIntent 'start-erp'
         Start-ERP
+        Set-RecoveryIntent 'verify-readiness'
         Wait-Ready $authority
+        Set-RecoveryIntent 'verify-pinned-terminal'
         & $terminal -ERPUrl $authority -ExpectedCertificateSHA256 $NewLeafSHA256 | Out-Null
-        & $baselineScript -InstallDir $install -ReceiptDir $receiptDir -ApprovedManifestSHA256 $ApprovedManifestSHA256 | Out-Null
+        $finalBaseline=(& $baselineScript -InstallDir $install -ReceiptDir $receiptDir -ApprovedManifestSHA256 $ApprovedManifestSHA256) | ConvertFrom-Json
+        if ($RecoverExpired) {
+            if ($finalBaseline.serviceState -cne 'Running' -or $finalBaseline.allowedOrigin -cne $oldOrigin -or $finalBaseline.trustedRemoteAddress -cne $oldScope -or $finalBaseline.shortcutSHA256 -ne $fresh.shortcutSHA256) { throw 'Corrective final baseline differs.' }
+            $expectedEnv=$envBefore.Clone(); foreach ($name in $managed) { $expectedEnv[$name]=$next[$name] }
+            Assert-SameEnvironment $expectedEnv (Read-ManagedEnvironment)
+        }
+        Set-RecoveryIntent 'commit'
         $committed=Join-Path $receiptDir ('lan-rotation-committed-'+[Guid]::NewGuid().ToString('N')+'.json')
         [IO.File]::Move($journal,$committed)
-        Write-Output 'PASS: same-port HTTPS rotation committed; external terminal acceptance remains required.'
+        if ($RecoverExpired) { Write-Output 'PASS: expired HTTPS recovery committed; external terminal acceptance remains required.' }
+        else { Write-Output 'PASS: same-port HTTPS rotation committed; external terminal acceptance remains required.' }
     } catch {
+        if ($RecoverExpired) { $record['failedIntent']=[string]$record.intent }
         try {
+            # A failed journal update must not prevent a best-effort safe stop
+            # and restoration from the already captured protected snapshot.
+            $journalHealthy=Try-RecordRollbackIntent 'rollback-stop-erp'
             Stop-ERP
+            if (-not (Try-RecordRollbackIntent 'rollback-scm')) { $journalHealthy=$false }
             Set-ManagedEnvironment $old
             if ($newScope -cne $oldScope) { Set-OwnedScope $oldScope }
-            Replace-Bytes $shortcut $shortcutBefore
+            if (-not $RecoverExpired) { Replace-Bytes $shortcut $shortcutBefore }
+            if (-not (Try-RecordRollbackIntent 'rollback-receipt')) { $journalHealthy=$false }
             Replace-Bytes $receiptFile $receiptBefore
-            Start-ERP
-            Wait-Ready $oldOrigin
+            if (-not $RecoverExpired) { Start-ERP; Wait-Ready $oldOrigin }
             $restored=(& $baselineScript -InstallDir $install -ReceiptDir $receiptDir -ApprovedManifestSHA256 $ApprovedManifestSHA256) | ConvertFrom-Json
             if ($restored.receiptSHA256 -ne $fresh.receiptSHA256 -or $restored.shortcutSHA256 -ne $fresh.shortcutSHA256) { throw 'Restored receipt or shortcut differs from baseline.' }
             $actual=Read-ManagedEnvironment
             foreach ($name in $managed) { if ($actual[$name] -cne $old[$name]) { throw 'Restored managed environment differs.' } }
-            [IO.File]::Move($journal,(Join-Path $receiptDir ('lan-rotation-restored-'+[Guid]::NewGuid().ToString('N')+'.json')))
+            if ($RecoverExpired) {
+                if ($restored.serviceState -cne 'Stopped' -or $restored.allowedOrigin -cne $oldOrigin -or $restored.trustedRemoteAddress -cne $oldScope) { throw 'Original stopped baseline not verified.' }
+                Assert-SameEnvironment $envBefore $actual
+                if (-not (Try-RecordRollbackIntent 'original-stopped-configuration-restored')) { $journalHealthy=$false }
+                if (-not $journalHealthy) { throw 'Rollback journal update failed; reconcile retained evidence.' }
+            } else {
+                [IO.File]::Move($journal,(Join-Path $receiptDir ('lan-rotation-restored-'+[Guid]::NewGuid().ToString('N')+'.json')))
+            }
         } catch {
             throw 'RECOVERY_REQUIRED: retain pending journal and reconcile original configuration with authorized administrator.'
         }
+        if ($RecoverExpired) { throw 'RECOVERY_REQUIRED: original stopped configuration restored; expired HTTPS unavailable; pending journal retained.' }
         throw 'Rotation refused; original HTTPS configuration restored and ready.'
     }
+
 } finally {
-    if ($held) { $lock.ReleaseMutex() }
-    $lock.Dispose()
+    if ($null -ne $maintenanceMutex) {
+        try { if ($maintenanceHeld) { $maintenanceMutex.ReleaseMutex() } }
+        finally { $maintenanceMutex.Dispose() }
+    }
 }

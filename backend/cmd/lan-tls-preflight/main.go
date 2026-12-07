@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -50,8 +51,31 @@ func run(args []string, now time.Time) error {
 	root := fs.String("root-file", "", "")
 	leafPin := fs.String("leaf-sha256", "", "")
 	rootPin := fs.String("root-file-sha256", "", "")
+	requireIssuerLifetime := fs.Bool("require-issuer-lifetime", false, "require a trusted issuer chain covering the full leaf validity")
+	oldCert := fs.String("expired-baseline-cert-file", "", "")
+	scope := fs.String("expired-baseline-scope", "", "")
+	state := fs.String("expired-baseline-service-state", "", "")
+	win32 := fs.Uint("expired-baseline-win32-exit", 0, "")
+	service := fs.Uint("expired-baseline-service-exit", 0, "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errors.New("invalid parameters")
+	}
+	if *oldCert != "" || *scope != "" || *state != "" || *win32 != 0 || *service != 0 {
+		if !*requireIssuerLifetime || *oldCert == "" || *win32 > 0xffffffff || *service > 0xffffffff {
+			return errors.New("incomplete expired baseline evidence")
+		}
+		oldBytes, err := readInput(*oldCert)
+		if err != nil {
+			return err
+		}
+		block, _ := pem.Decode(oldBytes)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return errors.New("invalid installed certificate PEM")
+		}
+		baseline := lanrotation.ExpiredBaseline{ServiceState: *state, Win32ExitCode: uint32(*win32), ServiceExitCode: uint32(*service), Origin: *origin, Port: *port, Scope: *scope, LeafDER: block.Bytes}
+		if err := lanrotation.CheckExpiredBaseline(baseline, *origin, *scope, now); err != nil {
+			return err
+		}
 	}
 	rootBytes, err := readInput(*root)
 	if err != nil {
@@ -74,6 +98,9 @@ func run(args []string, now time.Time) error {
 		return err
 	}
 	defer clear(keyBytes)
+	if *requireIssuerLifetime {
+		return lanrotation.ValidateIssuerLifetime(*origin, *port, certBytes, keyBytes, *leafPin, roots, now)
+	}
 	return lanrotation.Validate(*origin, *port, certBytes, keyBytes, *leafPin, roots, now)
 }
 
