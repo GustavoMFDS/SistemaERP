@@ -22,6 +22,9 @@ param(
     [ValidateRange(10,90)][int]$ReadinessTimeoutSeconds=90,
     [string]$NewTrustedRemoteAddress='',
     [switch]$RecoverExpired,
+    [string]$OriginalLeafSHA256='',
+    [string]$OriginalRootFile='',
+    [string]$OriginalRootFileSHA256='',
     [switch]$Apply,
     [switch]$ConfirmMaintenance
 )
@@ -190,13 +193,20 @@ function Get-ExpiredAdmission($Baseline) {
     $oldCert=Assert-ProtectedTLS ([string]$envMap['ESTERIUM_TLS_CERT_FILE']) $true
     $oldKey=Assert-ProtectedTLS ([string]$envMap['ESTERIUM_TLS_KEY_FILE']) $true
     if ($cert -in @($oldCert,$oldKey) -or $key -in @($oldCert,$oldKey) -or $root -in @($oldCert,$oldKey)) { throw 'Recovery requires distinct new protected TLS files.' }
+    # Historical pins must come from independent approval, never be inferred
+    # from the untrusted installed certificate or the proposed replacement.
+    if ($OriginalLeafSHA256 -cnotmatch '^[0-9a-fA-F]{64}$' -or
+        $OriginalRootFileSHA256 -cnotmatch '^[0-9a-fA-F]{64}$' -or
+        [string]::IsNullOrWhiteSpace($OriginalRootFile)) { throw 'Expired recovery requires independently approved historical leaf and root pins.' }
+    $oldRoot=Assert-ProtectedTLS $OriginalRootFile $false
+    if ($oldRoot -in @($oldCert,$oldKey,$cert,$key)) { throw 'Historical root must be separate from leaf and key files.' }
     # Capture hashes in memory only; never output key hashes or registry contents.
-    $before=@(foreach($path in @($oldCert,$oldKey,$cert,$key,$root)) {
+    $before=@(foreach($path in @($oldCert,$oldKey,$oldRoot,$cert,$key,$root)) {
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     })
-    & $preflight -origin $authority -port $Baseline.httpsPort -cert-file $cert -key-file $key -root-file $root -leaf-sha256 $NewLeafSHA256 -root-file-sha256 $ApprovedRootFileSHA256 -require-issuer-lifetime -expired-baseline-cert-file $oldCert -expired-baseline-key-file $oldKey -expired-baseline-scope $oldScope -expired-baseline-service-state $svc[0].State -expired-baseline-win32-exit $svc[0].ExitCode -expired-baseline-service-exit $svc[0].ServiceSpecificExitCode | Out-Null
+    & $preflight -origin $authority -port $Baseline.httpsPort -cert-file $cert -key-file $key -root-file $root -leaf-sha256 $NewLeafSHA256 -root-file-sha256 $ApprovedRootFileSHA256 -require-issuer-lifetime -expired-baseline-cert-file $oldCert -expired-baseline-key-file $oldKey -expired-baseline-leaf-sha256 $OriginalLeafSHA256 -expired-baseline-root-file $oldRoot -expired-baseline-root-file-sha256 $OriginalRootFileSHA256 -expired-baseline-scope $oldScope -expired-baseline-service-state $svc[0].State -expired-baseline-win32-exit $svc[0].ExitCode -expired-baseline-service-exit $svc[0].ServiceSpecificExitCode | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Expired TLS recovery preflight refused.' }
-    $after=@(foreach($path in @($oldCert,$oldKey,$cert,$key,$root)) {
+    $after=@(foreach($path in @($oldCert,$oldKey,$oldRoot,$cert,$key,$root)) {
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     })
     if (($before -join '|') -cne ($after -join '|')) { throw 'TLS inputs changed during preflight.' }
