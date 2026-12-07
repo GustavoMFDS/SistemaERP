@@ -190,6 +190,8 @@ func (h *PrivacyHandler) subjectAction(w http.ResponseWriter, r *http.Request, f
 
 func writePrivacyError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, privacyapp.ErrExportLimit):
+		writeError(w, r, http.StatusUnprocessableEntity, "export_limit", "exportacao excede o limite de 200 registros por secao; solicite um procedimento de exportacao completo", nil)
 	case errors.Is(err, common.ErrValidation):
 		writeError(w, r, http.StatusUnprocessableEntity, "validation_error", "dados invalidos", nil)
 	case errors.Is(err, common.ErrForbidden):
