@@ -34,7 +34,7 @@ func TestIssuerLifetimeFlag(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			rt := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Synthetic root"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Duration(tc.rootHours) * time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
+			rt := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Synthetic root"}, NotBefore: now.Add(-72 * time.Hour), NotAfter: now.Add(time.Duration(tc.rootHours) * time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
 			rd, err := x509.CreateCertificate(rand.Reader, rt, rt, &rk.PublicKey, rk)
 			if err != nil {
 				t.Fatal(err)
@@ -81,6 +81,8 @@ func TestIssuerLifetimeFlag(t *testing.T) {
 				if err := os.WriteFile(oldPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: oldDER}), 0600); err != nil {
 					t.Fatal(err)
 				}
+				oldPin := sha256.Sum256(oldDER)
+				historicalArgs := []string{"-expired-baseline-leaf-sha256", hex.EncodeToString(oldPin[:]), "-expired-baseline-root-file", root, "-expired-baseline-root-file-sha256", hex.EncodeToString(rp[:])}
 				for _, bc := range []struct {
 					name, path, state, code, scope string
 					strict, ok                     bool
@@ -100,11 +102,45 @@ func TestIssuerLifetimeFlag(t *testing.T) {
 							a = a[:len(a)-1]
 						}
 						a = append(a, "-expired-baseline-cert-file", bc.path, "-expired-baseline-key-file", key, "-expired-baseline-scope", bc.scope, "-expired-baseline-service-state", bc.state, "-expired-baseline-win32-exit", "1066", "-expired-baseline-service-exit", bc.code)
+						a = append(a, historicalArgs...)
 						if err := run(a, now); (err == nil) != bc.ok {
 							t.Fatalf("expected success=%v, got %v", bc.ok, err)
 						}
 					})
 				}
+				t.Run("historical-provenance", func(t *testing.T) {
+					baseline := append(append([]string(nil), args...), "-expired-baseline-cert-file", oldPath, "-expired-baseline-key-file", key, "-expired-baseline-scope", "192.168.1.0/24", "-expired-baseline-service-state", "Stopped", "-expired-baseline-win32-exit", "1066", "-expired-baseline-service-exit", "11")
+					unrelatedKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+					if err != nil {
+						t.Fatal(err)
+					}
+					unrelatedDER, err := x509.CreateCertificate(rand.Reader, rt, rt, &unrelatedKey.PublicKey, unrelatedKey)
+					if err != nil {
+						t.Fatal(err)
+					}
+					unrelatedPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: unrelatedDER})
+					unrelatedPath := filepath.Join(dir, "unrelated.pem")
+					if err := os.WriteFile(unrelatedPath, unrelatedPEM, 0600); err != nil {
+						t.Fatal(err)
+					}
+					unrelatedPin := sha256.Sum256(unrelatedPEM)
+					for _, tc := range []struct {
+						name, leafPin, rootPath, rootPin string
+					}{
+						{"missing-leaf", "", root, hex.EncodeToString(rp[:])},
+						{"wrong-leaf", hex.EncodeToString(lp[:]), root, hex.EncodeToString(rp[:])},
+						{"missing-root", hex.EncodeToString(oldPin[:]), "", hex.EncodeToString(rp[:])},
+						{"wrong-root-pin", hex.EncodeToString(oldPin[:]), root, strings.Repeat("0", 64)},
+						{"unrelated-approved-root", hex.EncodeToString(oldPin[:]), unrelatedPath, hex.EncodeToString(unrelatedPin[:])},
+					} {
+						t.Run(tc.name, func(t *testing.T) {
+							a := append(append([]string(nil), baseline...), "-expired-baseline-leaf-sha256", tc.leafPin, "-expired-baseline-root-file", tc.rootPath, "-expired-baseline-root-file-sha256", tc.rootPin)
+							if err := run(a, now); err == nil {
+								t.Fatal("accepted invalid historical provenance")
+							}
+						})
+					}
+				})
 				t.Run("expired-key-proof", func(t *testing.T) {
 					wrongDER, err := x509.MarshalPKCS8PrivateKey(rk)
 					if err != nil {
@@ -115,6 +151,7 @@ func TestIssuerLifetimeFlag(t *testing.T) {
 						t.Fatal(err)
 					}
 					baseline := append(append([]string(nil), args...), "-expired-baseline-cert-file", oldPath, "-expired-baseline-scope", "192.168.1.0/24", "-expired-baseline-service-state", "Stopped", "-expired-baseline-win32-exit", "1066", "-expired-baseline-service-exit", "11")
+					baseline = append(baseline, historicalArgs...)
 					for _, oldKey := range []string{"", wrongPath} {
 						a := append(append([]string(nil), baseline...), "-expired-baseline-key-file", oldKey)
 						if err := run(a, now); err == nil {
