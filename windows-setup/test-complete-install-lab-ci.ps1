@@ -800,6 +800,7 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
             try{[IO.File]::WriteAllText($pair.Path,(ConvertTo-Pem 'PRIVATE KEY' $bytes),[Text.UTF8Encoding]::new($false))}
             finally{[Array]::Clear($bytes,0,$bytes.Length)}
         }
+        $expiredPin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($oldFixture.RawData))
         $replacementPin=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($newFixture.RawData))
         if(Test-Path -LiteralPath ('Cert:\LocalMachine\Root\'+$rootFixture.Thumbprint)){throw 'Corrective negative fixture root unexpectedly trusted.'}
     }finally{
@@ -826,6 +827,9 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     $correctiveArgs.ApprovedRootFile=$replacementRoot
     $correctiveArgs.NewLeafSHA256=$replacementPin
     $correctiveArgs.ApprovedRootFileSHA256=(Get-FileHash -LiteralPath $replacementRoot -Algorithm SHA256).Hash
+    $correctiveArgs.OriginalLeafSHA256=$expiredPin
+    $correctiveArgs.OriginalRootFile=$replacementRoot
+    $correctiveArgs.OriginalRootFileSHA256=$correctiveArgs.ApprovedRootFileSHA256
     $ciPg=(Get-CimInstance Win32_Service -Filter "Name='EsteriumPostgreSQL16'").ProcessId
     $ciGarnet=(Get-CimInstance Win32_Service -Filter "Name='EsteriumGarnet'").ProcessId
     $runningRefused=$false
@@ -840,6 +844,11 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
     $ciSvc=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'"
     if($ciSvc.ExitCode -ne 1066 -or $ciSvc.ServiceSpecificExitCode -ne 11){throw 'Expired certificate did not produce real SCM TLS failure 1066/11.'}
+    $unapprovedOriginal=$correctiveArgs.Clone()
+    $unapprovedOriginal.OriginalLeafSHA256=('0'*64)
+    $historicalPinRefused=$false
+    try{& $rotate @unapprovedOriginal -RecoverExpired | Out-Null}catch{$historicalPinRefused=$_.Exception.Message -match 'Expired TLS recovery preflight refused'}
+    if(!$historicalPinRefused){throw 'Corrective recovery accepted unapproved historical leaf.'}
     $correctivePlan=@(& $rotate @correctiveArgs -RecoverExpired) -join ' '
     if($correctivePlan -notmatch 'PLAN: expired HTTPS recovery preflight passed'){throw 'Corrective PLAN did not pass.'}
     if((Test-Path -LiteralPath $ciPending) -or (Get-FileHash -LiteralPath $activationReceiptPath -Algorithm SHA256).Hash -ne $ciReceipt -or (Get-FileHash -LiteralPath $shortcut -Algorithm SHA256).Hash -ne $ciShortcut -or (Get-Service EsteriumERP).Status -ne 'Stopped'){throw 'Corrective PLAN changed baseline.'}
