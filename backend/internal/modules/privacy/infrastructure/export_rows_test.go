@@ -29,10 +29,10 @@ func (r *exportRowsFixture) Err() error { return r.iterationErr }
 func TestCollectExportRowsRejectsPartialData(t *testing.T) {
 	readErr := errors.New("synthetic read error")
 	for _, tc := range []struct {
-		name                string
-		count, failAt       int
-		queryErr, iterErr   error
-		want                error
+		name              string
+		count, failAt     int
+		queryErr, iterErr error
+		want              error
 	}{
 		{name: "empty"},
 		{name: "one", count: 1},
