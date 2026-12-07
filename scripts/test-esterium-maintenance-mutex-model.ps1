@@ -77,9 +77,47 @@ try{
     $probe=Start-Job -ScriptBlock {param($name) $m=[Threading.Mutex]::new($false,$name);try{if(!$m.WaitOne(0)){throw 'mutex leaked'};$m.ReleaseMutex();'AVAILABLE'}finally{$m.Dispose()}} -ArgumentList $mutexName
     try{$null=Wait-Job $probe -Timeout 15;if($probe.State -ne 'Completed' -or (Receive-Job $probe -ErrorAction Stop) -cne 'AVAILABLE'){throw 'Independent process could not acquire mutex after failure.'}}finally{Remove-Job $probe -Force}
     'PASS release on transaction exception verified by independent process'
+    # A child exits without releasing its mutex. The parent retains a handle
+    # so Windows must report abandonment, not just create a new mutex.
+    $abandoned=Start-Job -ScriptBlock {param($name)
+        $m=[Threading.Mutex]::new($false,$name)
+        if(!$m.WaitOne(0)){throw 'abandon fixture lock failed'}
+        [Environment]::Exit(23)
+    } -ArgumentList $mutexName
+    try{
+        $null=Wait-Job $abandoned -Timeout 15
+        if($abandoned.State -notin @('Failed','Completed','Stopped')){throw 'Abandon fixture did not exit.'}
+        Assert-Refusal 'Abandoned maintenance mutex'
+        Assert-Admission $true $false
+        'PASS abandoned mutex detected; acquisition released on refusal'
+    }finally{Remove-Job $abandoned -Force}
+    # With no other handle, a dead owner's mutex may cease to exist. The
+    # persistent journal, not a kernel object, must block later admissions.
+    foreach($name in @('lan-rotation-pending.json','app-update-pending.json')){
+        $crashMutex='Local\EsteriumERP-crash-'+[guid]::NewGuid().ToString('N')
+        $p=Join-Path $syntheticReceipt $name
+        $crash=Start-Job -ScriptBlock {param($name,$path)
+            $m=[Threading.Mutex]::new($false,$name)
+            if(!$m.WaitOne(0)){throw 'crash fixture lock failed'}
+            $bytes=[Text.Encoding]::UTF8.GetBytes('synthetic durable journal')
+            $f=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+            try{$f.Write($bytes,0,$bytes.Length);$f.Flush($true)}finally{$f.Dispose()}
+            [Environment]::Exit(24)
+        } -ArgumentList $crashMutex,$p
+        try{
+            $null=Wait-Job $crash -Timeout 15
+            if($crash.State -notin @('Failed','Completed','Stopped') -or !(Test-Path -LiteralPath $p)){throw 'Crash fixture did not persist journal.'}
+            $crashBody=$body.Replace($mutexName,$crashMutex)
+            $invoke=[scriptblock]::Create('$maintenanceMutex=$null;$maintenanceHeld=$false;try { if($Apply){'+$crashBody+'}; if($failBody){throw "synthetic body failure"}; "BODY" } finally '+$release)
+            Assert-Refusal 'Pending maintenance requires reconciliation'
+            Assert-Refusal 'Pending maintenance requires reconciliation'
+            if([IO.File]::ReadAllText($p) -cne 'synthetic durable journal'){throw 'Pending evidence modified.'}
+            'PASS persisted journal blocks repeated admission after abrupt exit: '+$name
+        }finally{Remove-Job $crash -Force; if(Test-Path -LiteralPath $p){Remove-Item -LiteralPath $p -Force}}
+    }
 }finally{
     if($null -ne $job){if($job.State -eq 'Running'){Stop-Job $job};Remove-Job $job -Force}
     $keeper.Dispose()
     Remove-Item -LiteralPath $root -Recurse -Force
 }
-'MAINTENANCE_MUTEX_MODEL_PASS=6'
+'MAINTENANCE_MUTEX_MODEL_PASS=9'
