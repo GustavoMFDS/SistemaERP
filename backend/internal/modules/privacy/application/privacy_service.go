@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"errors"
 	"net/mail"
 	"strings"
 
@@ -9,6 +10,9 @@ import (
 	"github.com/example/sistemaemgo/internal/modules/common"
 	"github.com/google/uuid"
 )
+
+// ErrExportLimit refuses an incomplete export instead of silently truncating it.
+var ErrExportLimit = errors.New("privacy export section limit exceeded")
 
 type Service struct {
 	repo Repository
