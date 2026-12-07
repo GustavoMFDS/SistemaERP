@@ -178,13 +178,41 @@ function Write-RateLimitDiagnostic([string]$Origin) {
 }
 function Assert-AdminLogin([string]$Origin) {
     $body = @{ email = $global:LabAdminEmail; password = $global:LabAdminPassword } | ConvertTo-Json -Compress
-    try {
-        $response = Invoke-RestMethod -Uri ($Origin + '/api/v1/auth/login') -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 15
-    } catch {
+    # Only the hosted lab repeats logins after successive maintenance phases.
+    # Preserve all actual security limits. On an explicit 429 rate_limit,
+    # honor Retry-After or the documented 60s identifier/IP window once.
+    # No retry on bad credentials, TLS, dependency outage or other errors.
+    for ($attempt=0; $attempt -lt 2; $attempt++) {
+        $headers=$null
+        $status=0
+        try {
+            $response = Invoke-RestMethod -Uri ($Origin + '/api/v1/auth/login') -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 15 -SkipHttpErrorCheck -StatusCodeVariable status -ResponseHeadersVariable headers
+        } catch {
+            Write-RateLimitDiagnostic $Origin
+            throw
+        }
+        if($status -eq 200){
+            if ([string]::IsNullOrWhiteSpace([string]$response.token.access_token)) { throw 'Synthetic first administrator could not sign in to the installed HTTPS ERP.' }
+            return
+        }
         Write-RateLimitDiagnostic $Origin
-        throw
+        $code=''
+        if($null -ne $response -and $null -ne $response.PSObject.Properties['code']){$code=[string]$response.code}
+        if($status -ne 429 -or $code -cne 'rate_limit' -or $attempt -ne 0){
+            throw ('Synthetic administrator login refused: HTTP {0}.' -f $status)
+        }
+        $waitSeconds=61
+        if($null -ne $headers -and $headers.ContainsKey('Retry-After')){
+            $raw=@($headers['Retry-After'])
+            $seconds=0
+            if($raw.Count -ne 1 -or ![int]::TryParse([string]$raw[0],[ref]$seconds) -or $seconds -lt 0 -or $seconds -gt 120){
+                throw 'Unexpected login Retry-After; refusing unbounded retry.'
+            }
+            $waitSeconds=[Math]::Max(61,$seconds+1)
+        }
+        Write-Output ('CI: explicit login rate limit observed; respecting cooldown of {0}s before one retry.' -f $waitSeconds)
+        Start-Sleep -Seconds $waitSeconds
     }
-    if ([string]::IsNullOrWhiteSpace([string]$response.token.access_token)) { throw 'Synthetic first administrator could not sign in to the installed HTTPS ERP.' }
 }
 function Assert-FirewallRule([int]$Port, [string]$ExpectedRemoteAddress) {
     $rules = @(Get-NetFirewallRule -Name 'EsteriumERP-HTTPS' -ErrorAction Stop)
