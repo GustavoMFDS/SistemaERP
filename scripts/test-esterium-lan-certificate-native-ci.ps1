@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory=$true)][string]$ToolPath,
     [Parameter(Mandatory=$true)][string]$PrivateAddress,
     [Parameter(Mandatory=$true)][int]$Port,
-    [Parameter(Mandatory=$true)][string]$ExpectedSHA256
+    [Parameter(Mandatory=$true)][string]$ExpectedSHA256,
+    [string]$ServerName='esterium.ci.invalid'
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
@@ -39,7 +40,7 @@ function Invoke-NativeHandshake([bool]$UseCallback,[string]$Pin) {
         else{$ssl=[Net.Security.SslStream]::new($tcp.GetStream(),$false)}
         try{
             # Same strict OS TLS policy and mandatory revocation as packaged tool.
-            $ssl.AuthenticateAsClient('esterium.ci.invalid',$null,[Security.Authentication.SslProtocols]::None,$true)
+            $ssl.AuthenticateAsClient($ServerName,$null,[Security.Authentication.SslProtocols]::None,$true)
             return [pscustomobject]@{Accepted=$true;Seen=$script:validationSeen;Reason=$script:certificateRejection}
         }catch{
             # Only authentication failures are classified; transport errors remain failures.
