@@ -986,8 +986,18 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     Write-Output 'PASS: signed native positive expired HTTPS recovery, committed journal, strict terminal pin, login, firewall and unchanged dependencies.'
 
     Write-Output 'Testing conservative app uninstall while retaining synthetic dependency data.'
+    # The deliberately failed starts above can schedule SCM recovery actions
+    # (restart after 5s/30s). In this disposable uninstall fixture only,
+    # prevent a delayed automatic restart before performing a real stop.
+    # Never bypass either signed uninstall helper's stopped-service checks.
+    Set-Service -Name 'EsteriumERP' -StartupType Disabled -ErrorAction Stop
     Stop-Service -Name 'EsteriumERP' -Force -ErrorAction Stop
     (Get-Service -Name 'EsteriumERP').WaitForStatus([ServiceProcess.ServiceControllerStatus]::Stopped, [TimeSpan]::FromSeconds(45))
+    $uninstallBaseline=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'" -ErrorAction Stop
+    if($uninstallBaseline.StartMode -ne 'Disabled' -or $uninstallBaseline.State -ne 'Stopped' -or $uninstallBaseline.ProcessId -ne 0){
+        throw ('Disposable uninstall baseline refused: start={0}; state={1}; pid={2}' -f $uninstallBaseline.StartMode,$uninstallBaseline.State,$uninstallBaseline.ProcessId)
+    }
+    Write-Output 'PASS: disposable ERP uninstall baseline disabled, stopped, no process; signed removal checks remain active.'
     $uninstall = Join-Path $env:ProgramFiles 'EsteriumERP\tools\uninstall-esterium-local-app.ps1'
     $uninstallArgs = @{ InstallDir = (Join-Path $env:ProgramFiles 'EsteriumERP'); ApprovedManifestSHA256 = $manifestSHA256; TrustedPublisherThumbprint = $signerThumbprint; Apply = $true; ConfirmUninstall = $true }
     & $uninstall @uninstallArgs
