@@ -60,7 +60,7 @@ func ValidateIssuerLifetime(origin string, port int, certPEM, keyPEM []byte, lea
 		}
 		coversLifetime := true
 		for _, issuer := range chain[1:] {
-			if !issuer.IsCA || issuer.NotAfter.Before(leaf.NotAfter) {
+			if !issuer.IsCA || issuer.NotBefore.After(leaf.NotBefore) || issuer.NotAfter.Before(leaf.NotAfter) {
 				coversLifetime = false
 				break
 			}
@@ -69,5 +69,5 @@ func ValidateIssuerLifetime(origin string, port int, certPEM, keyPEM []byte, lea
 			return nil
 		}
 	}
-	return errors.New("replacement leaf outlives approved issuer chain or lacks CA path")
+	return errors.New("replacement leaf outlives approved issuer chain, predates issuer validity or lacks CA path")
 }

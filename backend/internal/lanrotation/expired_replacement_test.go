@@ -52,7 +52,7 @@ func TestExpiredReplacementChain(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name                                                                                                   string
-		rootHours, intermediateHours, leafHours                                                                int
+		rootHours, intermediateHours, leafHours, issuerStartHours                                              int
 		useIntermediate, wrongHost, wrongKey, wrongPin, noRoot, directTrust, wrongEKU, notYetValid, wrongScope bool
 		want                                                                                                   string
 	}{
@@ -60,6 +60,8 @@ func TestExpiredReplacementChain(t *testing.T) {
 		{name: "valid-intermediate", rootHours: 72, intermediateHours: 48, leafHours: 24, useIntermediate: true},
 		{name: "issuer-expiry-equality", rootHours: 24, leafHours: 24},
 		{name: "short-root", rootHours: 12, leafHours: 24, want: "outlives"},
+		{name: "leaf-predates-root", rootHours: 48, leafHours: 24, issuerStartHours: -24, want: "predates"},
+		{name: "leaf-predates-intermediate", rootHours: 72, intermediateHours: 48, leafHours: 24, useIntermediate: true, issuerStartHours: -24, want: "predates"},
 		{name: "short-intermediate", rootHours: 72, intermediateHours: 12, leafHours: 24, useIntermediate: true, want: "outlives"},
 		{name: "short-root-behind-intermediate", rootHours: 12, intermediateHours: 48, leafHours: 24, useIntermediate: true, want: "outlives"},
 		{name: "expired-root", rootHours: -1, leafHours: 24, want: "verification failed"},
@@ -77,12 +79,18 @@ func TestExpiredReplacementChain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rk := newKey()
 			rt := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Synthetic root"}, NotBefore: now.Add(-48 * time.Hour), NotAfter: now.Add(time.Duration(tc.rootHours) * time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
+			if tc.issuerStartHours != 0 && !tc.useIntermediate {
+				rt.NotBefore = now.Add(time.Duration(tc.issuerStartHours) * time.Hour)
+			}
 			root := issue(rt, rt, rk, rk)
 			issuer, signer := root, rk
 			var intermediate *x509.Certificate
 			if tc.useIntermediate {
 				ik := newKey()
 				it := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "Synthetic intermediate"}, NotBefore: now.Add(-48 * time.Hour), NotAfter: now.Add(time.Duration(tc.intermediateHours) * time.Hour), BasicConstraintsValid: true, IsCA: true, KeyUsage: x509.KeyUsageCertSign}
+				if tc.issuerStartHours != 0 {
+					it.NotBefore = now.Add(time.Duration(tc.issuerStartHours) * time.Hour)
+				}
 				intermediate = issue(it, root, ik, rk)
 				issuer, signer = intermediate, ik
 			}

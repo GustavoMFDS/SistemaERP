@@ -99,12 +99,29 @@ func TestIssuerLifetimeFlag(t *testing.T) {
 						if !bc.strict {
 							a = a[:len(a)-1]
 						}
-						a = append(a, "-expired-baseline-cert-file", bc.path, "-expired-baseline-scope", bc.scope, "-expired-baseline-service-state", bc.state, "-expired-baseline-win32-exit", "1066", "-expired-baseline-service-exit", bc.code)
+						a = append(a, "-expired-baseline-cert-file", bc.path, "-expired-baseline-key-file", key, "-expired-baseline-scope", bc.scope, "-expired-baseline-service-state", bc.state, "-expired-baseline-win32-exit", "1066", "-expired-baseline-service-exit", bc.code)
 						if err := run(a, now); (err == nil) != bc.ok {
 							t.Fatalf("expected success=%v, got %v", bc.ok, err)
 						}
 					})
 				}
+				t.Run("expired-key-proof", func(t *testing.T) {
+					wrongDER, err := x509.MarshalPKCS8PrivateKey(rk)
+					if err != nil {
+						t.Fatal(err)
+					}
+					wrongPath := filepath.Join(dir, "wrong.key")
+					if err := os.WriteFile(wrongPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: wrongDER}), 0600); err != nil {
+						t.Fatal(err)
+					}
+					baseline := append(append([]string(nil), args...), "-expired-baseline-cert-file", oldPath, "-expired-baseline-scope", "192.168.1.0/24", "-expired-baseline-service-state", "Stopped", "-expired-baseline-win32-exit", "1066", "-expired-baseline-service-exit", "11")
+					for _, oldKey := range []string{"", wrongPath} {
+						a := append(append([]string(nil), baseline...), "-expired-baseline-key-file", oldKey)
+						if err := run(a, now); err == nil {
+							t.Fatal("accepted missing or mismatched installed key")
+						}
+					}
+				})
 			}
 
 			err = run(args, now)

@@ -893,19 +893,24 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     $pkiProcess=Start-Process -FilePath $pkiExe -ArgumentList @('-dir',('"'+$pkiDir+'"'),'-host',$labHost) -PassThru -WindowStyle Hidden
     $pkiReady=Join-Path $pkiDir 'ready.json'
     $pkiUntil=[DateTime]::UtcNow.AddSeconds(20)
+    $pkiReport=$null
     do {
         $pkiProcess.Refresh()
         if($pkiProcess.HasExited){throw 'CRL fixture exited before readiness.'}
-        if(Test-Path -LiteralPath $pkiReady){break}
+        if(Test-Path -LiteralPath $pkiReady){
+            # The producer may still be writing its create-new receipt.
+            try{$pkiReport=Get-Content -LiteralPath $pkiReady -Raw -ErrorAction Stop|ConvertFrom-Json -ErrorAction Stop}catch{$pkiReport=$null}
+            if($null -ne $pkiReport){break}
+        }
         Start-Sleep -Milliseconds 100
     }while([DateTime]::UtcNow -lt $pkiUntil)
-    if(!(Test-Path -LiteralPath $pkiReady)){throw 'CRL fixture readiness timed out.'}
-    $pkiReport=Get-Content -LiteralPath $pkiReady -Raw|ConvertFrom-Json
+    if($null -eq $pkiReport){throw 'CRL fixture readiness timed out.'}
     if($pkiReport.host -cne $labHost -or $pkiReport.crlURL -cnotmatch '^http://127\.0\.0\.1:[0-9]{1,5}/issuer\.crl$'){throw 'Unexpected fixture receipt.'}
     $pkiRoot=Join-Path $pkiDir 'root.cer'
     $pkiRootPem=Join-Path $pkiDir 'root.pem'
     if((Get-FileHash -LiteralPath $pkiRoot -Algorithm SHA256).Hash -ine $pkiReport.rootDERSHA256 -or (Get-FileHash -LiteralPath $pkiRootPem -Algorithm SHA256).Hash -ine $pkiReport.rootFileSHA256){throw 'Fixture root pin mismatch.'}
     $crlCopy=Join-Path $tempRoot 'fixture-crl.der'
+    $pkiUntil=[DateTime]::UtcNow.AddSeconds(20)
     $downloaded=$false
     do {
         try{Invoke-WebRequest -Uri $pkiReport.crlURL -MaximumRedirection 0 -TimeoutSec 3 -OutFile $crlCopy -ErrorAction Stop;$downloaded=$true}catch{Start-Sleep -Milliseconds 150}

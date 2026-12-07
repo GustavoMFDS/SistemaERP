@@ -5,9 +5,9 @@ package main
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -53,6 +53,7 @@ func run(args []string, now time.Time) error {
 	rootPin := fs.String("root-file-sha256", "", "")
 	requireIssuerLifetime := fs.Bool("require-issuer-lifetime", false, "require a trusted issuer chain covering the full leaf validity")
 	oldCert := fs.String("expired-baseline-cert-file", "", "")
+	oldKey := fs.String("expired-baseline-key-file", "", "")
 	scope := fs.String("expired-baseline-scope", "", "")
 	state := fs.String("expired-baseline-service-state", "", "")
 	win32 := fs.Uint("expired-baseline-win32-exit", 0, "")
@@ -60,19 +61,24 @@ func run(args []string, now time.Time) error {
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return errors.New("invalid parameters")
 	}
-	if *oldCert != "" || *scope != "" || *state != "" || *win32 != 0 || *service != 0 {
-		if !*requireIssuerLifetime || *oldCert == "" || *win32 > 0xffffffff || *service > 0xffffffff {
+	if *oldCert != "" || *oldKey != "" || *scope != "" || *state != "" || *win32 != 0 || *service != 0 {
+		if !*requireIssuerLifetime || *oldCert == "" || *oldKey == "" || *win32 > 0xffffffff || *service > 0xffffffff {
 			return errors.New("incomplete expired baseline evidence")
 		}
 		oldBytes, err := readInput(*oldCert)
 		if err != nil {
 			return err
 		}
-		block, _ := pem.Decode(oldBytes)
-		if block == nil || block.Type != "CERTIFICATE" {
-			return errors.New("invalid installed certificate PEM")
+		oldKeyBytes, err := readInput(*oldKey)
+		if err != nil {
+			return err
 		}
-		baseline := lanrotation.ExpiredBaseline{ServiceState: *state, Win32ExitCode: uint32(*win32), ServiceExitCode: uint32(*service), Origin: *origin, Port: *port, Scope: *scope, LeafDER: block.Bytes}
+		defer clear(oldKeyBytes)
+		pair, err := tls.X509KeyPair(oldBytes, oldKeyBytes)
+		if err != nil || len(pair.Certificate) == 0 {
+			return errors.New("invalid installed TLS certificate/key pair")
+		}
+		baseline := lanrotation.ExpiredBaseline{ServiceState: *state, Win32ExitCode: uint32(*win32), ServiceExitCode: uint32(*service), Origin: *origin, Port: *port, Scope: *scope, LeafDER: pair.Certificate[0]}
 		if err := lanrotation.CheckExpiredBaseline(baseline, *origin, *scope, now); err != nil {
 			return err
 		}

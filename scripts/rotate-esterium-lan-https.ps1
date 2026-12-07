@@ -194,7 +194,7 @@ function Get-ExpiredAdmission($Baseline) {
     $before=@(foreach($path in @($oldCert,$oldKey,$cert,$key,$root)) {
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
     })
-    & $preflight -origin $authority -port $Baseline.httpsPort -cert-file $cert -key-file $key -root-file $root -leaf-sha256 $NewLeafSHA256 -root-file-sha256 $ApprovedRootFileSHA256 -require-issuer-lifetime -expired-baseline-cert-file $oldCert -expired-baseline-scope $oldScope -expired-baseline-service-state $svc[0].State -expired-baseline-win32-exit $svc[0].ExitCode -expired-baseline-service-exit $svc[0].ServiceSpecificExitCode | Out-Null
+    & $preflight -origin $authority -port $Baseline.httpsPort -cert-file $cert -key-file $key -root-file $root -leaf-sha256 $NewLeafSHA256 -root-file-sha256 $ApprovedRootFileSHA256 -require-issuer-lifetime -expired-baseline-cert-file $oldCert -expired-baseline-key-file $oldKey -expired-baseline-scope $oldScope -expired-baseline-service-state $svc[0].State -expired-baseline-win32-exit $svc[0].ExitCode -expired-baseline-service-exit $svc[0].ServiceSpecificExitCode | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Expired TLS recovery preflight refused.' }
     $after=@(foreach($path in @($oldCert,$oldKey,$cert,$key,$root)) {
         (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
