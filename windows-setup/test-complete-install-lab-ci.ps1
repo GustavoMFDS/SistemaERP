@@ -176,6 +176,47 @@ function Write-RateLimitDiagnostic([string]$Origin) {
         }finally{$client.Dispose();$metricsToken=$null}
     }catch{Write-Warning 'Rate-limit metrics diagnostic unavailable; acceptance result unchanged.'}
 }
+function Wait-ExpiredFixtureQuiescent([DateTime]$Since) {
+    # SCM's installed recovery policy includes restart after 5s and 30s.
+    # Allow the real actions to drain; do not disable recovery or fake exit codes.
+    # Observe SCM event records as well as status so short restarts between
+    # status samples reset the quiet interval. Hosted synthetic lab only.
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $quietSince=-1L
+    $lastRecord=-1L
+    $changes=0
+    while($clock.Elapsed.TotalSeconds -lt 150){
+        $lastRelevant=0L
+        try {
+            $events=@(Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Service Control Manager';Id=7024,7031,7034,7036;StartTime=$Since} -ErrorAction Stop)
+        } catch {
+            if($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*'){throw 'SCM event query failed during disposable expiry fixture.'}
+            $events=@()
+        }
+        foreach($event in $events){
+            $xml=[xml]$event.ToXml()
+            $values=@($xml.Event.EventData.Data | ForEach-Object {if($_ -is [string]){$_}else{$_.InnerText}})
+            if(@($values | Where-Object {$_ -in @('Esterium ERP','EsteriumERP')}).Count){
+                $lastRelevant=[Math]::Max($lastRelevant,[long]$event.RecordId)
+            }
+        }
+        $svc=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'" -ErrorAction Stop
+        $stopped=($svc.State -ceq 'Stopped' -and $svc.ProcessId -eq 0 -and $svc.ExitCode -eq 1066 -and $svc.ServiceSpecificExitCode -eq 11)
+        if($lastRelevant -ne $lastRecord){
+            $lastRecord=$lastRelevant
+            $changes++
+            $quietSince=-1L
+        }
+        if(!$stopped){$quietSince=-1L}
+        elseif($quietSince -lt 0){$quietSince=$clock.ElapsedMilliseconds}
+        elseif($clock.ElapsedMilliseconds-$quietSince -ge 35000){
+            Write-Output ('PASS: real expired SCM baseline quiet for 35s; observed event changes={0}; win32=1066; specific=11; pid=0.' -f $changes)
+            return
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw 'Disposable expired service did not reach a quiescent stopped TLS-failure baseline within 150 seconds.'
+}
 function Assert-AdminLogin([string]$Origin) {
     $body = @{ email = $global:LabAdminEmail; password = $global:LabAdminPassword } | ConvertTo-Json -Compress
     # Only the hosted lab repeats logins after successive maintenance phases.
@@ -868,10 +909,9 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     Set-ItemProperty -LiteralPath $ciRegistry -Name Environment -Value ([string[]]$ciExpired) -ErrorAction Stop
     # Invoke the real signed service so SCM reports the genuine TLS error,
     # not a fabricated service status or simulated exit code.
+    $expiryStart=Get-Date
     try{Start-Service EsteriumERP -ErrorAction Stop}catch{}
-    (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
-    $ciSvc=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'"
-    if($ciSvc.ExitCode -ne 1066 -or $ciSvc.ServiceSpecificExitCode -ne 11){throw 'Expired certificate did not produce real SCM TLS failure 1066/11.'}
+    Wait-ExpiredFixtureQuiescent $expiryStart
     $unapprovedOriginal=$correctiveArgs.Clone()
     $unapprovedOriginal.OriginalLeafSHA256=('0'*64)
     $historicalPinRefused=$false
@@ -885,8 +925,28 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     if(-not $noConfirm){throw 'Corrective Apply failed to require explicit maintenance confirmation.'}
     $correctiveRollback=$false
     try{& $rotate @correctiveArgs -RecoverExpired -Apply -ConfirmMaintenance | Out-Null}
-    catch{$correctiveRollback=$_.Exception.Message -ceq 'RECOVERY_REQUIRED: original stopped configuration restored; expired HTTPS unavailable; pending journal retained.'}
-    if(-not $correctiveRollback -or !(Test-Path -LiteralPath $ciPending) -or (Get-Service EsteriumERP).Status -ne 'Stopped'){throw 'Corrective negative Apply did not produce safe stopped recovery.'}
+    catch{
+        $msg=$_.Exception.Message
+        $correctiveRollback=$msg -ceq 'RECOVERY_REQUIRED: original stopped configuration restored; expired HTTPS unavailable; pending journal retained.'
+        $classification=switch -Regex ($msg){
+            '^RECOVERY_REQUIRED: original stopped configuration restored;' {'restored';break}
+            '^RECOVERY_REQUIRED:' {'reconcile-required';break}
+            '^Expired recovery requires stopped TLS failure' {'scm-exit-state-changed';break}
+            '^Expired recovery requires stopped service' {'scm-not-stopped';break}
+            '^Expired recovery requires a stopped baseline' {'baseline-not-stopped';break}
+            '^Baseline changed during preflight' {'baseline-changed';break}
+            '^Service state changed before journal' {'scm-changed-before-journal';break}
+            '^Expired TLS recovery preflight refused' {'tls-preflight-refused';break}
+            '^TLS inputs changed' {'tls-input-changed';break}
+            default {'other-refusal'}
+        }
+        Write-Output ('CI corrective negative Apply classification: '+$classification)
+    }
+    $rollbackSvc=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'" -ErrorAction Stop
+    $hasJournal=Test-Path -LiteralPath $ciPending
+    if(-not $correctiveRollback -or !$hasJournal -or $rollbackSvc.State -ne 'Stopped' -or $rollbackSvc.ProcessId -ne 0){
+        throw ('Corrective negative Apply did not produce safe stopped recovery; expectedResult={0}; journal={1}; state={2}; win32={3}; specific={4}; runningProcess={5}.' -f $correctiveRollback,$hasJournal,$rollbackSvc.State,$rollbackSvc.ExitCode,$rollbackSvc.ServiceSpecificExitCode,($rollbackSvc.ProcessId -ne 0))
+    }
     $ciRecord=Get-Content -LiteralPath $ciPending -Raw|ConvertFrom-Json
     if($ciRecord.mode -cne 'expired-recovery' -or $ciRecord.intent -cne 'original-stopped-configuration-restored'){throw 'Corrective recovery journal not finalized to stopped state.'}
     if($ciRecord.failedIntent -notin @('verify-readiness','verify-pinned-terminal')){throw 'Corrective negative Apply did not reach trusted HTTPS verification.'}
@@ -990,10 +1050,9 @@ Antes de executar, confira EsteriumERP-Setup-VM-LAB.sha256.txt e valide a assina
     Stop-Service EsteriumERP -ErrorAction Stop
     (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
     Set-ItemProperty -LiteralPath $ciRegistry -Name Environment -Value ([string[]]$ciExpired) -ErrorAction Stop
+    $expiryStart=Get-Date
     try{Start-Service EsteriumERP -ErrorAction Stop}catch{}
-    (Get-Service EsteriumERP).WaitForStatus('Stopped',[TimeSpan]::FromSeconds(45))
-    $ciSvc=Get-CimInstance Win32_Service -Filter "Name='EsteriumERP'"
-    if($ciSvc.ExitCode -ne 1066 -or $ciSvc.ServiceSpecificExitCode -ne 11){throw 'Positive fixture did not reproduce genuine expired TLS failure.'}
+    Wait-ExpiredFixtureQuiescent $expiryStart
     $positivePlan=@(& $rotate @positiveArgs -RecoverExpired) -join ' '
     if($positivePlan -notmatch 'PLAN: expired HTTPS recovery preflight passed'){throw 'Positive corrective PLAN failed.'}
     $receiptRoot=Split-Path -Parent $activationReceiptPath
