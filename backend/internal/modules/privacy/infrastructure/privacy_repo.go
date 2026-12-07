@@ -441,6 +441,18 @@ func (r *Repo) exportCustomer(ctx context.Context, tx pgx.Tx, tenantID, subjectI
 	if err != nil {
 		return nil, err
 	}
+	sales, err := r.customerSales(ctx, tx, tenantID, subjectID)
+	if err != nil {
+		return nil, err
+	}
+	requests, err := r.subjectRequests(ctx, tx, tenantID, "customer", subjectID)
+	if err != nil {
+		return nil, err
+	}
+	consents, err := r.subjectConsents(ctx, tx, tenantID, "customer", subjectID)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"subject_type": "customer",
 		"id":           id,
@@ -448,9 +460,9 @@ func (r *Repo) exportCustomer(ctx context.Context, tx pgx.Tx, tenantID, subjectI
 		"document":     document,
 		"email":        email,
 		"phone":        phone,
-		"sales":        r.customerSales(ctx, tx, tenantID, subjectID),
-		"requests":     r.subjectRequests(ctx, tx, tenantID, "customer", subjectID),
-		"consents":     r.subjectConsents(ctx, tx, tenantID, "customer", subjectID),
+		"sales":        sales,
+		"requests":     requests,
+		"consents":     consents,
 	}, nil
 }
 
@@ -469,6 +481,18 @@ func (r *Repo) exportUser(ctx context.Context, tx pgx.Tx, tenantID, subjectID st
 	if err != nil {
 		return nil, err
 	}
+	requests, err := r.subjectRequests(ctx, tx, tenantID, "user", subjectID)
+	if err != nil {
+		return nil, err
+	}
+	consents, err := r.subjectConsents(ctx, tx, tenantID, "user", subjectID)
+	if err != nil {
+		return nil, err
+	}
+	events, err := r.actorAuditEvents(ctx, tx, tenantID, subjectID)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"subject_type":  "user",
 		"id":            id,
@@ -477,107 +501,107 @@ func (r *Repo) exportUser(ctx context.Context, tx pgx.Tx, tenantID, subjectID st
 		"name":          name,
 		"active":        active,
 		"last_login_at": lastLoginAt,
-		"requests":      r.subjectRequests(ctx, tx, tenantID, "user", subjectID),
-		"consents":      r.subjectConsents(ctx, tx, tenantID, "user", subjectID),
-		"audit_events":  r.actorAuditEvents(ctx, tx, tenantID, subjectID),
+		"requests":      requests,
+		"consents":      consents,
+		"audit_events":  events,
 	}, nil
 }
 
-func (r *Repo) customerSales(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) []map[string]any {
+// Collect a bounded section without returning partial results on query, scan
+// or iteration failure. The extra row distinguishes 200 from overflow.
+func collectExportRows(rows pgx.Rows, queryErr error, scan func(pgx.Rows) (map[string]any, error)) ([]map[string]any, error) {
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+		if len(out) > 200 {
+			return nil, privacyapp.ErrExportLimit
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *Repo) customerSales(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) ([]map[string]any, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT s.id::text, s.status, s.total::text, s.finalized_at::text, i.id::text
 		FROM sales s
 		LEFT JOIN invoices i ON i.sale_id=s.id AND i.tenant_id=s.tenant_id
 		WHERE s.tenant_id=$1 AND s.customer_id=$2
 		ORDER BY s.finalized_at DESC
-		LIMIT 200
+		LIMIT 201
 	`, tenantID, subjectID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []map[string]any
-	for rows.Next() {
-		var id, status, total, finalizedAt string
-		var invoiceID *string
+	return collectExportRows(rows, err, func(rows pgx.Rows) (map[string]any, error) {
+		var id, status, total string
+		var finalizedAt, invoiceID *string
 		if err := rows.Scan(&id, &status, &total, &finalizedAt, &invoiceID); err != nil {
-			return out
+			return nil, err
 		}
-		out = append(out, map[string]any{"id": id, "status": status, "total": total, "finalized_at": finalizedAt, "invoice_id": invoiceID})
-	}
-	return out
+		return map[string]any{"id": id, "status": status, "total": total, "finalized_at": finalizedAt, "invoice_id": invoiceID}, nil
+	})
 }
 
-func (r *Repo) subjectRequests(ctx context.Context, tx pgx.Tx, tenantID, subjectType, subjectID string) []map[string]any {
+func (r *Repo) subjectRequests(ctx context.Context, tx pgx.Tx, tenantID, subjectType, subjectID string) ([]map[string]any, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id::text, request_type, status, requested_at::text, resolved_at::text
 		FROM data_subject_requests
 		WHERE tenant_id=$1 AND subject_type=$2 AND subject_id=$3
 		ORDER BY requested_at DESC
-		LIMIT 200
+		LIMIT 201
 	`, tenantID, subjectType, subjectID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []map[string]any
-	for rows.Next() {
+	return collectExportRows(rows, err, func(rows pgx.Rows) (map[string]any, error) {
 		var id, requestType, status, requestedAt string
 		var resolvedAt *string
 		if err := rows.Scan(&id, &requestType, &status, &requestedAt, &resolvedAt); err != nil {
-			return out
+			return nil, err
 		}
-		out = append(out, map[string]any{"id": id, "request_type": requestType, "status": status, "requested_at": requestedAt, "resolved_at": resolvedAt})
-	}
-	return out
+		return map[string]any{"id": id, "request_type": requestType, "status": status, "requested_at": requestedAt, "resolved_at": resolvedAt}, nil
+	})
 }
 
-func (r *Repo) subjectConsents(ctx context.Context, tx pgx.Tx, tenantID, subjectType, subjectID string) []map[string]any {
+func (r *Repo) subjectConsents(ctx context.Context, tx pgx.Tx, tenantID, subjectType, subjectID string) ([]map[string]any, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id::text, purpose, consent_text_version, consented_at::text, source, withdrawn_at::text
 		FROM consent_records
 		WHERE tenant_id=$1 AND subject_type=$2 AND subject_id=$3
 		ORDER BY consented_at DESC
-		LIMIT 200
+		LIMIT 201
 	`, tenantID, subjectType, subjectID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []map[string]any
-	for rows.Next() {
+	return collectExportRows(rows, err, func(rows pgx.Rows) (map[string]any, error) {
 		var id, purpose, version, consentedAt, source string
 		var withdrawnAt *string
 		if err := rows.Scan(&id, &purpose, &version, &consentedAt, &source, &withdrawnAt); err != nil {
-			return out
+			return nil, err
 		}
-		out = append(out, map[string]any{"id": id, "purpose": purpose, "consent_text_version": version, "consented_at": consentedAt, "source": source, "withdrawn_at": withdrawnAt})
-	}
-	return out
+		return map[string]any{"id": id, "purpose": purpose, "consent_text_version": version, "consented_at": consentedAt, "source": source, "withdrawn_at": withdrawnAt}, nil
+	})
 }
 
-func (r *Repo) actorAuditEvents(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) []map[string]any {
+func (r *Repo) actorAuditEvents(ctx context.Context, tx pgx.Tx, tenantID, subjectID string) ([]map[string]any, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT id::text, action, resource_type, resource_id::text, request_id, created_at::text
 		FROM audit_logs
 		WHERE tenant_id=$1 AND actor_user_id=$2
 		ORDER BY created_at DESC
-		LIMIT 200
+		LIMIT 201
 	`, tenantID, subjectID)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	var out []map[string]any
-	for rows.Next() {
+	return collectExportRows(rows, err, func(rows pgx.Rows) (map[string]any, error) {
 		var id, action, resourceType, createdAt string
 		var resourceID, requestID *string
 		if err := rows.Scan(&id, &action, &resourceType, &resourceID, &requestID, &createdAt); err != nil {
-			return out
+			return nil, err
 		}
-		out = append(out, map[string]any{"id": id, "action": action, "resource_type": resourceType, "resource_id": resourceID, "request_id": requestID, "created_at": createdAt})
-	}
-	return out
+		return map[string]any{"id": id, "action": action, "resource_type": resourceType, "resource_id": resourceID, "request_id": requestID, "created_at": createdAt}, nil
+	})
 }
 
 func scanRequests(rows pgx.Rows) ([]privacy.DataSubjectRequest, error) {
