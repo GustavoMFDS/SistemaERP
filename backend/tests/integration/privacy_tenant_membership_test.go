@@ -118,6 +118,22 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		t.Fatal("consent creation not rolled back")
 	}
 	goodAudit := audit.Event{ActorUserID: admin}
+	unidentified := consent
+	unidentified.SubjectID = nil
+	if id, err := svc.RecordConsent(ctx, a, "consent-ci-unidentified", unidentified, goodAudit); id != "" || !errors.Is(err, common.ErrValidation) {
+		t.Fatalf("unidentified consent accepted through service: id=%q err=%v", id, err)
+	}
+	consentEvent := audit.Event{TenantID: a, ActorUserID: admin, Action: "privacy.consent.create", ResourceType: "consent_record", Outcome: "success"}
+	if id, err := repo.RecordConsent(ctx, a, "consent-ci-unidentified", unidentified, consentEvent); id != "" || !errors.Is(err, common.ErrValidation) {
+		t.Fatalf("unidentified consent accepted through repository: id=%q err=%v", id, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM consent_records WHERE tenant_id=$1", a).Scan(&consentCount); err != nil || consentCount != 0 {
+		t.Fatal("unidentified consent persisted")
+	}
+	var unidentifiedAudits int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND action='privacy.consent.create'", a).Scan(&unidentifiedAudits); err != nil || unidentifiedAudits != 0 {
+		t.Fatal("unidentified consent produced success audit")
+	}
 	createRequest := privacyapp.CreateRequest{SubjectType: "user", SubjectID: &shared, RequestType: "export"}
 	if id, err := svc.CreateRequest(ctx, a, admin, "request-ci", createRequest, badAudit); err == nil || id != "" {
 		t.Fatal("request committed without audit")
@@ -171,6 +187,75 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FILTER (WHERE action='privacy.consent.create'), count(*) FILTER (WHERE action='privacy.consent.revoke') FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND actor_user_id=$3", a, consentID, admin).Scan(&creates, &revokes); err != nil || creates != 1 || revokes != 1 {
 		t.Fatalf("consent audit counts create=%d revoke=%d err=%v", creates, revokes, err)
 	}
+	requestEvent := func(tenant, subject, kind, action string) audit.Event {
+		t.Helper()
+		ev := event(tenant, action)
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO data_subject_requests(tenant_id,subject_type,subject_id,request_type,status,created_by_user_id)
+			VALUES ($1,'user',$2,$3,'in_progress',$4) RETURNING id::text
+		`, tenant, subject, kind, admin).Scan(&ev.ResourceID); err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	assertRequest := func(tenant string, ev audit.Event, want string) {
+		t.Helper()
+		got, err := repo.GetRequest(ctx, tenant, ev.ResourceID)
+		if err != nil || got.Status != want {
+			t.Fatalf("request status=%s want=%s err=%v", got.Status, want, err)
+		}
+		if want == "completed" && got.ResolvedAt == nil {
+			t.Fatal("completed request has no resolution timestamp")
+		}
+	}
+	blockEvent := requestEvent(a, shared, "blocking", "privacy.subject.block")
+	if data, err := svc.ExportSubjectData(ctx, a, createdRequest, goodAudit); !errors.Is(err, common.ErrConflict) || data != nil {
+		t.Fatalf("open request authorized export: %v", err)
+	}
+	if data, err := svc.ExportSubjectData(ctx, a, blockEvent.ResourceID, goodAudit); !errors.Is(err, common.ErrConflict) || data != nil {
+		t.Fatalf("blocking request authorized export: %v", err)
+	}
+	// Wrong request type, wrong subject and wrong tenant cannot authorize a mutation.
+	wrongKind := requestEvent(a, shared, "export", "privacy.subject.block")
+	if err := repo.BlockSubject(ctx, a, "user", shared, wrongKind); !errors.Is(err, common.ErrConflict) {
+		t.Fatalf("wrong request kind: %v", err)
+	}
+	if err := repo.BlockSubject(ctx, a, "user", exclusive, blockEvent); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("wrong subject: %v", err)
+	}
+	cancelEvent := requestEvent(a, shared, "blocking", "privacy.subject.block")
+	cancelTx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelTx.Rollback(context.Background())
+	if _, err := cancelTx.Exec(ctx, "UPDATE data_subject_requests SET status='cancelled' WHERE tenant_id=$1 AND id=$2", a, cancelEvent.ResourceID); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := make(chan error, 1)
+	go func() {
+		cancelled <- repo.BlockSubject(ctx, a, "user", shared, cancelEvent)
+	}()
+	select {
+	case err := <-cancelled:
+		t.Fatalf("block returned before cancellation committed: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := cancelTx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-cancelled:
+		if !errors.Is(err, common.ErrConflict) {
+			t.Fatalf("cancelled request authorized block: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("blocked request did not resume")
+	}
+	assertRequest(a, cancelEvent, "cancelled")
+	if active, err := auth.UserHasTenant(ctx, shared, a); err != nil || !active {
+		t.Fatal("invalid request modified membership")
+	}
 	// The fixture owns its tenants. Cash opening must serialize with
 	// privacy and team deactivation, including an already in-flight opening.
 	cashRepo := salesinfra.NewCashRepo(pool)
@@ -191,7 +276,7 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 	}
 	blocked := make(chan error, 1)
 	go func() {
-		blocked <- repo.BlockSubject(ctx, a, "user", shared, event(a, "privacy.subject.block"))
+		blocked <- repo.BlockSubject(ctx, a, "user", shared, blockEvent)
 	}()
 	select {
 	case err := <-blocked:
@@ -221,7 +306,8 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 	}
 	// Invalid inet input makes the real audit INSERT fail. The membership
 	// update must roll back with it, not merely log an error after commit.
-	failingEvent := event(a, "privacy.subject.block")
+	assertRequest(a, blockEvent, "in_progress")
+	failingEvent := blockEvent
 	failingEvent.IP = "invalid-inet-ci"
 	if err := repo.BlockSubject(ctx, a, "user", shared, failingEvent); err == nil {
 		t.Fatal("block committed without audit")
@@ -232,8 +318,13 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 	if err := repo.BlockSubject(ctx, c, "user", shared, event(c, "privacy.subject.block")); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("unrelated tenant block: %v", err)
 	}
-	if err := repo.BlockSubject(ctx, a, "user", shared, event(a, "privacy.subject.block")); err != nil {
+	assertRequest(a, blockEvent, "in_progress")
+	if err := repo.BlockSubject(ctx, a, "user", shared, blockEvent); err != nil {
 		t.Fatal(err)
+	}
+	assertRequest(a, blockEvent, "completed")
+	if err := repo.BlockSubject(ctx, a, "user", shared, blockEvent); !errors.Is(err, common.ErrConflict) {
+		t.Fatalf("completed request replay: %v", err)
 	}
 	// Opposite order: after deactivation commits, a stale authenticated
 	// caller may not open a new session in that company.
@@ -246,7 +337,7 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 			t.Fatalf("membership active=%v want=%v err=%v", ok, want, err)
 		}
 		var exportRequest string
-		if err := pool.QueryRow(ctx, "INSERT INTO data_subject_requests(tenant_id,subject_type,subject_id,request_type) VALUES ($1,'user',$2,'export') RETURNING id::text", tenant, shared).Scan(&exportRequest); err != nil {
+		if err := pool.QueryRow(ctx, "INSERT INTO data_subject_requests(tenant_id,subject_type,subject_id,request_type,status) VALUES ($1,'user',$2,'export','in_progress') RETURNING id::text", tenant, shared).Scan(&exportRequest); err != nil {
 			t.Fatal(err)
 		}
 		exportEvent := event(tenant, "privacy.subject.export")
@@ -269,26 +360,37 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		}
 	}
 	// Even an inactive second membership blocks global anonymization.
-	if err := repo.AnonymizeSubject(ctx, b, "user", shared, event(b, "privacy.subject.anonymize")); !errors.Is(err, common.ErrConflict) {
+	if err := repo.AnonymizeSubject(ctx, b, "user", shared, requestEvent(b, shared, "anonymization", "privacy.subject.anonymize")); !errors.Is(err, common.ErrConflict) {
 		t.Fatalf("shared anonymization: %v", err)
 	}
 	u, err := auth.GetByID(ctx, shared)
 	if err != nil || !u.Active || u.Name != "Privacy fixture" {
 		t.Fatal("shared identity changed globally")
 	}
-	if err := repo.BlockSubject(ctx, a, "user", admin, event(a, "privacy.subject.block")); !errors.Is(err, common.ErrForbidden) {
+	if err := repo.BlockSubject(ctx, a, "user", admin, requestEvent(a, admin, "blocking", "privacy.subject.block")); !errors.Is(err, common.ErrForbidden) {
 		t.Fatalf("admin block: %v", err)
 	}
-	if err := repo.AnonymizeSubject(ctx, a, "user", admin, event(a, "privacy.subject.anonymize")); !errors.Is(err, common.ErrForbidden) {
+	if err := repo.AnonymizeSubject(ctx, a, "user", admin, requestEvent(a, admin, "anonymization", "privacy.subject.anonymize")); !errors.Is(err, common.ErrForbidden) {
 		t.Fatalf("admin anonymization: %v", err)
 	}
 	before, err := auth.GetByID(ctx, exclusive)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.AnonymizeSubject(ctx, a, "user", exclusive, event(a, "privacy.subject.anonymize")); err != nil {
+	anonymizeEvent := requestEvent(a, exclusive, "deletion", "privacy.subject.anonymize")
+	badAnonymize := anonymizeEvent
+	badAnonymize.IP = "invalid-inet-ci"
+	if err := repo.AnonymizeSubject(ctx, a, "user", exclusive, badAnonymize); err == nil {
+		t.Fatal("anonymization committed despite audit failure")
+	}
+	assertRequest(a, anonymizeEvent, "in_progress")
+	if unchanged, err := auth.GetByID(ctx, exclusive); err != nil || unchanged.AuthVersion != before.AuthVersion || !unchanged.Active || unchanged.Name != before.Name {
+		t.Fatal("failed anonymization changed identity")
+	}
+	if err := repo.AnonymizeSubject(ctx, a, "user", exclusive, anonymizeEvent); err != nil {
 		t.Fatal(err)
 	}
+	assertRequest(a, anonymizeEvent, "completed")
 	after, err := auth.GetByID(ctx, exclusive)
 	if err != nil || after.Active || after.Name != "Usuario anonimizado" || after.AuthVersion != before.AuthVersion+1 {
 		t.Fatal("exclusive identity not safely anonymized")

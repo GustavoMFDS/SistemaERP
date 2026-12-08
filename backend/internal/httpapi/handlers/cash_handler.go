@@ -80,6 +80,9 @@ func (h *CashHandler) RecordMovement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := chi.URLParam(r, "id")
+	if !requireRouteUUID(w, r, sessionID) {
+		return
+	}
 	var req salesapp.CashMovementRequest
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
@@ -118,6 +121,9 @@ func (h *CashHandler) CloseSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := chi.URLParam(r, "id")
+	if !requireRouteUUID(w, r, sessionID) {
+		return
+	}
 	var req salesapp.CashCloseRequest
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
