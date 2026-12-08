@@ -25,3 +25,23 @@ PR #287 e072b24b4c14905cb49ef0a8f1084b0b3b02a71a: CI 47982636923 (21 successful 
 ## Remaining boundaries
 
 This inventory covers named historical integration/browser paths, not all 86 paths and not a legal guarantee. Continue exact assertion comparison of retained tests, schema constraints and historical docs against current code, without reintroducing unsafe legacy behavior. Full export >200 needs an approved disclosure/operational scope. No physical two-PC, backup restore/reboot, fiscal provider, commercial signature or owner multi-company acceptance is implied. New candidate must pass its exact-head applicable checks; never reuse #287 CI as evidence for changed bytes. Foundation/main/Fresh untouched by this delta.
+
+## Follow-up — relational and integration evidence
+
+Source comparison against historical migration 0017 and historical fiscal/inventory test blobs:
+
+| Historical requirement | Current migration / evidence |
+|---|---|
+| Tenant-local barcode uniqueness | 0017 tenant-scoped product barcode; TestProductsRepo_TenantIsolation checks same barcode across tenants, same-tenant duplicate refusal and separate lookup. |
+| 11 core catalog, inventory, cash and sale relationships | 0053; core_tenant_relationships.sql checks each constraint and nullable category/customer deletion semantics. |
+| Ledger sale/cash, idempotency sale, membership role grants | 0054; idempotency sale uses RESTRICT rather than historical CASCADE (retention protection). |
+| Fiscal sale, company equality, invoice XML ownership | 0023 NFC-e foundation. |
+| Nine business tenant roots | 0055; validated FKs, insert/update/delete refusal and upgrade/rollback/reapply gate. |
+| Ten business actor memberships | 0056; historical attribution constraints and migration gate. |
+| Audit tenant root and actor membership FK | Not transplanted: audit is intentionally separate, supports unauthenticated/global events (0010), and RecordTx checks membership for tenant+actor business events. Nontransactional security audit and historical attribution differ; this is not DB-wide equivalence. |
+
+The historical 0017 number is occupied; no replacement or new migration is justified by the matched business constraints. Existing 0053–0056 gate deliberately refuses inconsistent historical data instead of repairing it silently. No blanket audit actor FK is proposed. This is a scoped semantic reconciliation, not proof of every database write path.
+
+Exact #288 integration job 147207403709 (run 47986281011) passed: TestFinanceBusinessDayIgnoresDatabaseSessionTimezone, TestFiscalGenerationCommitsInvoiceXMLAndAuditTogether, TestInventoryAdjustmentIsTenantScopedAndAuditedAtomically, TestProductsRepo_TenantIsolation and TestProductMutationRollsBackWhenAuditActorIsOutsideTenant each passed twice; TestIdempotencyRetentionAllTables passed and the v53–56 migration checks completed. The logged FK errors in those migration checks are expected refusal evidence, not failed jobs. Fiscal current test additionally rejects inactive/foreign actors and verifies download hash; inventory current test adds foreign product with/without balance, inactive/foreign actors and exact audit attribution. No real fiscal authorization implied.
+
+The historical repository cross-tenant product update exact ErrNotFound assertion is restored as TestHistoricalProductUpdateTenantBoundary, also testing missing product and a positive same-tenant update. Fixtures are transaction-scoped and require hosted disposable PostgreSQL. This new test is NOT_RUN until exact-head CI. No runtime change in this follow-up. Remaining: assertion-level comparison of finance dates, privacy status/consent actor guards and remaining historical docs/config/code, separate audit-scope decision, owner/manual/physical gates.
