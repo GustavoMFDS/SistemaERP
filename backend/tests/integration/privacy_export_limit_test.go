@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/example/sistemaemgo/internal/modules/audit"
+	"github.com/example/sistemaemgo/internal/modules/common"
 	privacyapp "github.com/example/sistemaemgo/internal/modules/privacy/application"
 	privacyinfra "github.com/example/sistemaemgo/internal/modules/privacy/infrastructure"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -107,6 +108,47 @@ func TestPrivacyExportLimitAndAuditCommit(t *testing.T) {
 	addRequests(1)
 	if data, err := svc.ExportSubjectData(ctx, tenant, request, event); !errors.Is(err, privacyapp.ErrExportLimit) || data != nil {
 		t.Fatalf("overflow must refuse without data: %v", err)
+	}
+	assertAudits(1)
+
+	// Restore the exact bounded fixture before testing cancellation so the
+	// overflow guard cannot mask the concurrency contract.
+	if _, err := pool.Exec(ctx, `DELETE FROM data_subject_requests WHERE id=(SELECT id FROM data_subject_requests WHERE tenant_id=$1 AND subject_type='customer' AND subject_id=$2 AND id<>$3 ORDER BY id LIMIT 1)`, tenant, customer, request); err != nil {
+		t.Fatal(err)
+	}
+	// A competing cancellation must not permit a stale snapshot to release data.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, "UPDATE data_subject_requests SET status='cancelled' WHERE tenant_id=$1 AND id=$2", tenant, request); err != nil {
+		t.Fatal(err)
+	}
+	type exportResult struct {
+		data map[string]any
+		err error
+	}
+	result := make(chan exportResult, 1)
+	go func() {
+		data, err := svc.ExportSubjectData(ctx, tenant, request, event)
+		result <- exportResult{data: data, err: err}
+	}()
+	select {
+	case got := <-result:
+		t.Fatalf("export returned before cancellation committed: %v", got.err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-result:
+		if got.data != nil || !errors.Is(got.err, common.ErrConflict) {
+			t.Fatalf("cancelled export returned data or unexpected error: %v", got.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("export did not resume after cancellation")
 	}
 	assertAudits(1)
 }

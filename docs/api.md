@@ -1045,7 +1045,7 @@ Allowed transitions are `open -> in_progress`, `open -> rejected`, `open -> canc
 
 ### POST `/privacy/requests/{id}/export`
 
-Requires an identified subject and an `export` request in `in_progress` status. Exports available personal data for `customer` or `user` subjects. Fiscal/accounting records are not deleted by this operation. Each included collection is limited to 200 records; a section with more records returns HTTP 422 `export_limit` without a partial export or success audit. A controlled full-export procedure is required for larger histories; this endpoint does not provide pagination. Query, scan or iteration errors return no export. Success requires committing the audit before releasing the payload.
+Requires an identified subject and an `export` request in `in_progress` status. Exports available personal data for `customer` or `user` subjects. Fiscal/accounting records are not deleted by this operation. Each included collection is limited to 200 records; a section with more records returns HTTP 422 `export_limit` without a partial export or success audit. A controlled full-export procedure is required for larger histories; this endpoint does not provide pagination. Query, scan or iteration errors return no export. Success requires committing the audit before releasing the payload. Responses carry `Cache-Control: no-store`. A concurrent request cancellation or serialization conflict returns HTTP 409 without an export; the operator must recheck the request before trying again. No automatic replay is performed.
 
 ### POST `/privacy/requests/{id}/anonymize`
 

@@ -2,6 +2,7 @@ package infrastructure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/example/sistemaemgo/internal/modules/audit"
@@ -9,6 +10,7 @@ import (
 	privacyapp "github.com/example/sistemaemgo/internal/modules/privacy/application"
 	privacy "github.com/example/sistemaemgo/internal/modules/privacy/domain"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -214,6 +216,16 @@ func (r *Repo) completeSubjectRequest(ctx context.Context, tx pgx.Tx, tenantID, 
 	return r.commitMutation(ctx, tx, tenantID, action, event)
 }
 
+// A repeatable-read snapshot may lose a race against a committed request
+// update or actor revocation. Do not automatically replay an audited export.
+func exportConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "40001" {
+		return common.ErrConflict
+	}
+	return err
+}
+
 func (r *Repo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) (map[string]any, error) {
 	if event.TenantID != tenantID || event.Action != "privacy.subject.export" ||
 		event.ActorUserID == "" || event.ResourceType != "data_subject_request" ||
@@ -222,12 +234,12 @@ func (r *Repo) ExportSubjectData(ctx context.Context, tenantID, subjectType, sub
 	}
 	tx, err := r.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
-		return nil, err
+		return nil, exportConflict(err)
 	}
 	defer tx.Rollback(ctx)
 	// Keep the request and active actor locked until the audited snapshot commits.
 	if err := lockSubjectRequest(ctx, tx, tenantID, subjectType, subjectID, "privacy.subject.export", event); err != nil {
-		return nil, err
+		return nil, exportConflict(err)
 	}
 	var data map[string]any
 	switch subjectType {
@@ -239,13 +251,13 @@ func (r *Repo) ExportSubjectData(ctx context.Context, tenantID, subjectType, sub
 		return nil, fmt.Errorf("unsupported subject type")
 	}
 	if err != nil {
-		return nil, err
+		return nil, exportConflict(err)
 	}
 	if err := audit.New(r.db, nil).RecordTx(ctx, tx, event); err != nil {
-		return nil, err
+		return nil, exportConflict(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, err
+		return nil, exportConflict(err)
 	}
 	return data, nil
 }

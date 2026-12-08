@@ -94,6 +94,7 @@ func (h *PrivacyHandler) UpdateRequestStatus(w http.ResponseWriter, r *http.Requ
 }
 
 func (h *PrivacyHandler) ExportSubject(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	au, ok := middleware.GetAuthUser(r.Context())
 	if !ok {
 		writeError(w, r, http.StatusUnauthorized, "authentication_error", "nao autenticado", nil)
