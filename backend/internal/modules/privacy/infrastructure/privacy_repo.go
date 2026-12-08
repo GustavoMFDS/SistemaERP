@@ -36,12 +36,13 @@ func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, request
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	var allowed bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, actorUserID).Scan(&allowed); err != nil {
+	// The insert references the company. Lock it before the actor to
+	// preserve the company -> membership order used by team administration.
+	if err := lockPrivacyCompanyForInsert(ctx, tx, tenantID); err != nil {
 		return "", err
 	}
-	if !allowed {
-		return "", common.ErrForbidden
+	if err := audit.RequireActiveActorTx(ctx, tx, tenantID, actorUserID); err != nil {
+		return "", err
 	}
 	if req.SubjectID != nil {
 		var scoped bool
@@ -121,6 +122,10 @@ func (r *Repo) GetRequest(ctx context.Context, tenantID, id string) (privacy.Dat
 }
 
 func (r *Repo) UpdateRequestStatus(ctx context.Context, tenantID, id, previousStatus, status string, notes *string, event audit.Event) error {
+	if event.TenantID != tenantID || event.Action != "privacy.request.update" || event.ActorUserID == "" ||
+		event.ResourceType != "data_subject_request" || event.ResourceID != id || event.Outcome != "success" {
+		return common.ErrValidation
+	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -146,8 +151,10 @@ func (r *Repo) UpdateRequestStatus(ctx context.Context, tenantID, id, previousSt
 		}
 		return common.ErrConflict
 	}
-	if event.ResourceID != id {
-		return common.ErrValidation
+	// UPDATE holds the request lock. Match subject actions' request -> actor
+	// order; authorization refusal rolls back the uncommitted status change.
+	if err := audit.RequireActiveActorTx(ctx, tx, tenantID, event.ActorUserID); err != nil {
+		return err
 	}
 	return r.commitMutation(ctx, tx, tenantID, "privacy.request.update", event)
 }
@@ -391,6 +398,9 @@ func (r *Repo) RecordConsent(ctx context.Context, tenantID, requestID string, re
 		return "", err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockPrivacyCompanyForInsert(ctx, tx, tenantID); err != nil {
+		return "", err
+	}
 	if err := validateConsentActor(ctx, tx, tenantID, "privacy.consent.create", "", event); err != nil {
 		return "", err
 	}
@@ -437,14 +447,14 @@ func validateConsentActor(ctx context.Context, tx pgx.Tx, tenantID, action, id s
 		event.ResourceType != "consent_record" || event.ResourceID != id || event.Outcome != "success" {
 		return common.ErrValidation
 	}
-	var allowed bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, event.ActorUserID).Scan(&allowed); err != nil {
-		return err
-	}
-	if !allowed {
-		return common.ErrForbidden
-	}
-	return nil
+	return audit.RequireActiveActorTx(ctx, tx, tenantID, event.ActorUserID)
+}
+
+// Inserts acquire a company FK lock. Take that lock before the actor,
+// avoiding inversion with team operations that lock company then membership.
+func lockPrivacyCompanyForInsert(ctx context.Context, tx pgx.Tx, tenantID string) error {
+	var id string
+	return tx.QueryRow(ctx, "SELECT id::text FROM companies WHERE id=$1 FOR KEY SHARE", tenantID).Scan(&id)
 }
 
 func (r *Repo) ListConsents(ctx context.Context, tenantID string, limit, offset int) ([]privacy.ConsentRecord, error) {

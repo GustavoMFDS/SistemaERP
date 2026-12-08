@@ -418,6 +418,43 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		t.Fatal("audit failure did not roll back status")
 	}
 	statusEvent.IP = ""
+	// shared is blocked in A but still active in B; historical attribution
+	// must not authorize new request or consent mutations.
+	inactiveAudit := audit.Event{ActorUserID: shared}
+	inactiveStatus := statusEvent
+	inactiveStatus.ActorUserID = shared
+	if err := repo.UpdateRequestStatus(ctx, a, request, "open", "in_progress", nil, inactiveStatus); !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("inactive actor status update: %v", err)
+	}
+	current, err = repo.GetRequest(ctx, a, request)
+	if err != nil || current.Status != "open" {
+		t.Fatal("inactive actor changed request status")
+	}
+	if id, err := svc.CreateRequest(ctx, a, shared, "inactive-actor-ci", createRequest, inactiveAudit); id != "" || !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("inactive actor request creation: id=%q err=%v", id, err)
+	}
+	if id, err := svc.RecordConsent(ctx, a, "inactive-actor-ci", consent, inactiveAudit); id != "" || !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("inactive actor consent creation: id=%q err=%v", id, err)
+	}
+	newConsent, err := svc.RecordConsent(ctx, a, "active-actor-ci", consent, goodAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RevokeConsent(ctx, a, newConsent, inactiveAudit); !errors.Is(err, common.ErrForbidden) {
+		t.Fatalf("inactive actor consent revocation: %v", err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT withdrawn_at IS NOT NULL FROM consent_records WHERE tenant_id=$1 AND id=$2", a, newConsent).Scan(&revoked); err != nil || revoked {
+		t.Fatal("inactive actor withdrew consent")
+	}
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND actor_user_id=$2 AND action LIKE 'privacy.%'", a, shared).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("inactive actor committed privacy audit: count=%d err=%v", count, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM data_subject_requests WHERE tenant_id=$1 AND request_id='inactive-actor-ci') + (SELECT count(*) FROM consent_records WHERE tenant_id=$1 AND request_id='inactive-actor-ci')", a).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("inactive actor committed records: count=%d err=%v", count, err)
+	}
+	if err := svc.RevokeConsent(ctx, a, newConsent, goodAudit); err != nil {
+		t.Fatalf("active actor consent revoke: %v", err)
+	}
 	if err := repo.UpdateRequestStatus(ctx, a, request, "open", "in_progress", nil, statusEvent); err != nil {
 		t.Fatal(err)
 	}
