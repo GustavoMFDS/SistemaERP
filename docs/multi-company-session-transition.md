@@ -1,9 +1,10 @@
 # Multi-company session transition contract (#270 / #8)
 
-Status: proposed implementation contract, not a released feature.
-The findings below record the initial PR #271 discovery baseline. The current
-integrated Foundation is `2601ec3e0026fae9016d07fabdff8798bac2c650`; the local
-unpublished implementation candidate is tracked separately below.
+Status (2026-12-08): implemented and integrated through PR #275; automated lab validation passed, owner manual acceptance still pending, not a released feature. Foundation #216 is frozen at 7ab986fc19078386df3a623b787079dba0fee19e. Separate successor #292 at 6639ebccffd8e573887e44bac486f6c18e90a64c passed CI 47993001766 (21/21) and Setup 47993001735 (6 applicable, 4 conditional skips). The owner scope and manual checklist remain open under #270/#8.
+
+Current router registers GET /api/v1/auth/tenants and POST /api/v1/auth/switch-tenant. The latter is authenticated, rate limited and requires strict trusted origin. The session-family contract below records intended requirements; evidence for the integrated feature and remaining manual gates is in [the VM handoff](handoff/multi-company-final-vm-validation.md). Sections recording earlier SHAs are historical, not the current Foundation status.
+
+#292 also contains the account-wide logout guard: pending/unreadable queue entries across the current user's company scopes block logout; after confirmed server revocation, own account cash/product cache and empty queue keys are cleaned best-effort. Other accounts and unowned recovery data are preserved. No automatic cash close, discard or replay. Storage failure and recovery of pending data for revoked memberships remain separate operational risks.
 
 ## Findings at PR #271 discovery baseline
 
@@ -17,7 +18,7 @@ unpublished implementation candidate is tracked separately below.
 
 Use a server-authoritative per-session family and generation, not a global user version bump. Introduce the family on login; keep it during normal refresh; rotate generation on explicit switch. Validate access against active family/generation and tenant on every authenticated request. Bind refresh to family, generation, subject, source tenant and JTI. Atomic compare-and-transition must permit exactly one refresh/switch winner. Revoke/logout must not invalidate another family. Store outages fail closed; no silent fallback to process-local memory in production. Preserve password-reset and membership revocation checks. Define migration/expiry for old JWTs before deployment (reject legacy tokens with explicit re-login rather than accepting tokens that cannot be safely invalidated); test real Garnet and test-store semantics.
 
-Required endpoint contract: POST /api/v1/auth/switch-tenant accepts only target tenant ID, requires trusted origin, authenticated bearer and matching HttpOnly refresh cookie; no-store. Server verifies both credentials, exact same family/generation/user/source, explicit active source and destination memberships and destination authorization. Reject same tenant, malformed target, stale/cross-session credentials and forbidden targets without changing valid cookie. Complete atomic generation/tenant/refresh transition before returning destination-bound access token and replacement cookie. Do not reuse old roles or permissions; fetch destination /auth/me. Audit source and destination IDs/outcome without token material. If response delivery fails after transition, require safe recovery/re-login rather than replaying a write. The local unpublished candidate registers this route, but exact-head CI, real integration and installer gates remain outstanding.
+Required endpoint contract: POST /api/v1/auth/switch-tenant accepts only target tenant ID, requires trusted origin, authenticated bearer and matching HttpOnly refresh cookie; no-store. Server verifies both credentials, exact same family/generation/user/source, explicit active source and destination memberships and destination authorization. Reject same tenant, malformed target, stale/cross-session credentials and forbidden targets without changing valid cookie. Complete atomic generation/tenant/refresh transition before returning destination-bound access token and replacement cookie. Do not reuse old roles or permissions; fetch destination /auth/me. Audit source and destination IDs/outcome without token material. If response delivery fails after transition, require safe recovery/re-login rather than replaying a write. At the discovery checkpoint this route was not yet integrated; PR #275 subsequently integrated it. See the current status above.
 
 UI runs explicit switch under existing cookie-transition lock, rechecks original scope and queue state inside lock, blocks unsynced/attention/legacy items or in-flight offline replay, and never automatically discards, rebinds, replays or closes cash. Fail closed if cross-tab coordination cannot establish safe transition. Publish credential-free marker only for committed transition; invalidate old view/query state, late responses, permissions and navigation. Other tabs must stop old-scope mutations; explicit recovery must not replay them in new scope. On return to original company, recover only its own cash/queue data. Server fencing must work with delayed/unavailable storage events. Requests admitted before transition may finish in their original tenant; never retarget them. Document and test this boundary.
 
@@ -32,9 +33,9 @@ UI runs explicit switch under existing cookie-transition lock, rechecks original
 No code changes to auth, token behavior, UI, migrations or authorization are made by this contract alone. Keep #270 and #8 open until executable evidence covers all acceptance obligations.
 
 
-## Foundation session-family wiring (integrated; tenant switch not enabled)
+## Historical Foundation session-family wiring at 2601ec3e (before tenant switch)
 
-At the current Foundation SHA, authentication uses SessionStore instead of the
+At that historical Foundation SHA, authentication uses SessionStore instead of the
 refresh-only store.
 Login creates a fresh random family; access and refresh JWTs carry sid and session_gen.
 Normal refresh atomically replaces the current JTI without changing scope or generation.
@@ -62,7 +63,7 @@ passed 6 jobs and skipped 4 optional jobs. Those runs validate Foundation SHA
 
 Browser protections in the Foundation: request retry and late successful response checks compare tenant/user/family/generation. Legacy-to-new credentials cannot replay an old request. Cash and offline storage keys remain tenant/user scoped. Tests cover same-family refresh, changed family/generation, legacy upgrade and late permission responses; full real-backend migration and offline recovery remain required.
 
-## Local implementation candidate (unpublished)
+## Historical local implementation candidate (before publication)
 
 Branch `codex/pr270-multicompany-final-20261201` adds the tenant-switch
 service/route and UI on top of the Foundation. At code SHA
@@ -72,7 +73,6 @@ fixture skipped because disposable PostgreSQL/Redis services were unavailable.
 The mocked tenant-switch Playwright spec passed 6/6 on Chromium, Firefox, and
 WebKit (18/18 total). These local results do not replace current-head GitHub CI,
 EDB/ZIP/OSS gates, real PostgreSQL/Redis/Garnet integration, or Windows setup
-validation. The candidate has not been published or reviewed, and the manual
-Windows VM checklist remains pending. See
+validation. At that checkpoint the candidate had not been published or reviewed. PR #275 later integrated the feature; the manual Windows VM checklist remains pending. See
 [`docs/handoff/multi-company-final-vm-validation.md`](handoff/multi-company-final-vm-validation.md)
 for the evidence boundary and homologation checklist.
