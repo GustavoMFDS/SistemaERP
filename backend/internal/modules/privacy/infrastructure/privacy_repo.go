@@ -21,6 +21,9 @@ func NewRepo(dbpool *pgxpool.Pool) *Repo {
 }
 
 func (r *Repo) CreateRequest(ctx context.Context, tenantID, actorUserID, requestID string, req privacyapp.CreateRequest, event audit.Event) (string, error) {
+	if req.RequestType == "blocking" && req.SubjectType != "user" {
+		return "", common.ErrValidation
+	}
 	if event.ActorUserID != actorUserID || actorUserID == "" || event.TenantID != tenantID ||
 		event.ResourceType != "data_subject_request" || event.ResourceID != "" ||
 		event.Action != "privacy.request.create" || event.Outcome != "success" {
@@ -159,6 +162,58 @@ func (r *Repo) commitMutation(ctx context.Context, tx pgx.Tx, tenantID, action s
 	return tx.Commit(ctx)
 }
 
+// lockSubjectRequest binds the authorized operation to the persisted request.
+// The row lock serializes cancellation/status changes with the action.
+func lockSubjectRequest(ctx context.Context, tx pgx.Tx, tenantID, subjectType, subjectID, action string, event audit.Event) error {
+	if event.TenantID != tenantID || event.Action != action || event.ActorUserID == "" ||
+		event.ResourceType != "data_subject_request" || event.ResourceID == "" || event.Outcome != "success" {
+		return common.ErrValidation
+	}
+	var kind, status string
+	if err := tx.QueryRow(ctx, `
+		SELECT request_type, status FROM data_subject_requests
+		WHERE tenant_id=$1 AND id=$2 AND subject_type=$3 AND subject_id=$4
+		FOR UPDATE
+	`, tenantID, event.ResourceID, subjectType, subjectID).Scan(&kind, &status); err != nil {
+		return err
+	}
+	if status != "in_progress" {
+		return common.ErrConflict
+	}
+	switch action {
+	case "privacy.subject.export":
+		if kind != "export" {
+			return common.ErrConflict
+		}
+	case "privacy.subject.anonymize":
+		if kind != "anonymization" && kind != "deletion" {
+			return common.ErrConflict
+		}
+	case "privacy.subject.block":
+		if kind != "blocking" || subjectType != "user" {
+			return common.ErrConflict
+		}
+	default:
+		return common.ErrValidation
+	}
+	return audit.RequireActiveActorTx(ctx, tx, tenantID, event.ActorUserID)
+}
+
+// Completion, subject mutation and its success audit are one transaction.
+func (r *Repo) completeSubjectRequest(ctx context.Context, tx pgx.Tx, tenantID, action string, event audit.Event) error {
+	tag, err := tx.Exec(ctx, `
+		UPDATE data_subject_requests SET status='completed', resolved_at=now()
+		WHERE tenant_id=$1 AND id=$2 AND status='in_progress'
+	`, tenantID, event.ResourceID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return common.ErrConflict
+	}
+	return r.commitMutation(ctx, tx, tenantID, action, event)
+}
+
 func (r *Repo) ExportSubjectData(ctx context.Context, tenantID, subjectType, subjectID string, event audit.Event) (map[string]any, error) {
 	if event.TenantID != tenantID || event.Action != "privacy.subject.export" ||
 		event.ActorUserID == "" || event.ResourceType != "data_subject_request" ||
@@ -170,21 +225,9 @@ func (r *Repo) ExportSubjectData(ctx context.Context, tenantID, subjectType, sub
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	// Validate the actor and stored request within the same snapshot as the
-	// data and required audit. Never return data if the commit fails.
-	var allowed bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM user_tenants ut JOIN users u ON u.id=ut.user_id WHERE ut.tenant_id=$1 AND ut.user_id=$2 AND ut.active AND u.active)", tenantID, event.ActorUserID).Scan(&allowed); err != nil {
+	// Keep the request and active actor locked until the audited snapshot commits.
+	if err := lockSubjectRequest(ctx, tx, tenantID, subjectType, subjectID, "privacy.subject.export", event); err != nil {
 		return nil, err
-	}
-	if !allowed {
-		return nil, common.ErrForbidden
-	}
-	var requestMatches bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM data_subject_requests WHERE tenant_id=$1 AND id=$2 AND subject_type=$3 AND subject_id=$4)", tenantID, event.ResourceID, subjectType, subjectID).Scan(&requestMatches); err != nil {
-		return nil, err
-	}
-	if !requestMatches {
-		return nil, pgx.ErrNoRows
 	}
 	var data map[string]any
 	switch subjectType {
@@ -215,6 +258,9 @@ func (r *Repo) AnonymizeSubject(ctx context.Context, tenantID, subjectType, subj
 			return err
 		}
 		defer tx.Rollback(ctx)
+		if err := lockSubjectRequest(ctx, tx, tenantID, subjectType, subjectID, "privacy.subject.anonymize", event); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE customers
 			SET name='Titular anonimizado', document=NULL, email=NULL, phone=NULL, updated_at=now()
@@ -226,7 +272,7 @@ func (r *Repo) AnonymizeSubject(ctx context.Context, tenantID, subjectType, subj
 		if tag.RowsAffected() == 0 {
 			return pgx.ErrNoRows
 		}
-		return r.commitMutation(ctx, tx, tenantID, "privacy.subject.anonymize", event)
+		return r.completeSubjectRequest(ctx, tx, tenantID, "privacy.subject.anonymize", event)
 	case "user":
 		return r.mutateUserSubject(ctx, tenantID, subjectID, true, event)
 	default:
@@ -252,6 +298,13 @@ func (r *Repo) mutateUserSubject(ctx context.Context, tenantID, subjectID string
 	// Same lock order as team administration: serialize changes in this tenant.
 	var locked string
 	if err := tx.QueryRow(ctx, "SELECT id::text FROM companies WHERE id=$1 FOR UPDATE", tenantID).Scan(&locked); err != nil {
+		return err
+	}
+	action := "privacy.subject.block"
+	if anonymize {
+		action = "privacy.subject.anonymize"
+	}
+	if err := lockSubjectRequest(ctx, tx, tenantID, "user", subjectID, action, event); err != nil {
 		return err
 	}
 	// Lock the user row before checking all memberships. New memberships
@@ -314,14 +367,13 @@ func (r *Repo) mutateUserSubject(ctx context.Context, tenantID, subjectID string
 			return pgx.ErrNoRows
 		}
 	}
-	action := "privacy.subject.block"
-	if anonymize {
-		action = "privacy.subject.anonymize"
-	}
-	return r.commitMutation(ctx, tx, tenantID, action, event)
+	return r.completeSubjectRequest(ctx, tx, tenantID, action, event)
 }
 
 func (r *Repo) RecordConsent(ctx context.Context, tenantID, requestID string, req privacyapp.ConsentCreateRequest, event audit.Event) (string, error) {
+	if req.SubjectID == nil || *req.SubjectID == "" {
+		return "", common.ErrValidation
+	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return "", err
