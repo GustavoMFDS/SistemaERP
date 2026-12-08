@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { APIError, apiJson, errorMessage, runAuthTransition } from '../lib/api'
-import { clearCashSessionId, clearScopedStorage, clearToken, getToken, hasUsableAccessToken, setToken, tokenScope } from '../lib/auth'
-import { getLegacyQueueCount, getQueueSummary, withIdleOfflineQueueLock, withOfflineQueueLock } from '../lib/offlineQueue'
+import { APIError, apiJson, captureSessionGuard, errorMessage, runAuthTransition } from '../lib/api'
+import { accountCashStorageKeys, accountScopedStorageKeys, clearScopedStorage, clearToken, getToken, hasUsableAccessToken, setToken, tokenScope } from '../lib/auth'
+import { accountQueueLogoutState, getLegacyQueueCount, getQueueSummary, withIdleOfflineQueueLock, withOfflineQueueLock } from '../lib/offlineQueue'
 import { useInstallApp } from '../lib/installApp'
 import { APP_BRAND_NAME } from '../lib/brand'
 
@@ -89,31 +89,42 @@ export default function Layout() {
     setLogoutError('')
     setLoggingOut(true)
     try {
+      const assertSession = captureSessionGuard()
       const loggedOut = await withOfflineQueueLock(async () => {
-        const legacyPending = getLegacyQueueCount()
-        if (legacyPending > 0) {
-          setLogoutError(`Há ${legacyPending} registro(s) antigo(s) neste dispositivo que precisam de atenção. Abra o PDV e escolha “Importar para revisão” ou descarte esses registros antes de sair.`)
-          return false
-        }
-        const pending = getQueueSummary().total
-        if (pending > 0) {
-          setLogoutError(`Há ${pending} venda(s) guardada(s) neste dispositivo. Abra o PDV para enviar, conferir ou descartar cada venda antes de sair.`)
-          return false
-        }
-
-        // The refresh token is HttpOnly, so only a confirmed server revocation
-        // lets this tab clear its active tenant's local session state.
-        await runAuthTransition(async () => {
+        // Keep queue -> auth lock order consistent with company switching.
+        return runAuthTransition(async () => {
+          assertSession()
+          const legacyPending = getLegacyQueueCount()
+          if (legacyPending > 0) {
+            throw new Error(`Há ${legacyPending} registro(s) antigo(s) neste dispositivo que precisam de atenção. Abra o PDV e escolha “Importar para revisão” ou descarte esses registros antes de sair.`)
+          }
+          const pending = accountQueueLogoutState()
+          if (pending.total > 0) {
+            throw new Error(`Há ${pending.total} venda(s) guardada(s) neste dispositivo. Confira as pendências de todos os CNPJs desta conta antes de sair.`)
+          }
+          const keys = [
+            ...accountCashStorageKeys(),
+            ...accountScopedStorageKeys(PRODUCTS_CACHE_NAMESPACE),
+            ...pending.emptyKeys,
+          ]
+          // Capture exact account keys before revocation. Never delete carts,
+          // import recovery, legacy/unowned data, or another account's records.
           await apiJson('/api/v1/auth/logout', { method: 'POST' })
-          clearCashSessionId()
-          clearScopedStorage(PRODUCTS_CACHE_NAMESPACE)
+          for (const key of keys) {
+            try { localStorage.removeItem(key) } catch {
+              // Server revocation succeeded. Do not retain live access or
+              // pretend it failed because local storage cleanup was blocked.
+              console.warn('Logout confirmado; limpeza local indisponível.')
+            }
+          }
           clearToken()
+          return true
         }, 'logout')
-        return true
       }, true)
       if (loggedOut) navigate('/login', { replace: true })
-    } catch {
-      setLogoutError('Não foi possível confirmar a saída com segurança. Confira sua conexão e tente novamente.')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      setLogoutError(message.startsWith('Há ') ? message : 'Não foi possível confirmar a saída com segurança. Confira sua conexão e tente novamente.')
     } finally {
       setLoggingOut(false)
     }
