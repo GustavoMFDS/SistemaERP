@@ -153,13 +153,13 @@ test('permanent queue conflict does not block later sales and expired items are 
     await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
-      body: { cash_session_id: 'cash-conflict', items: [], payments: [] },
+      body: { cash_session_id: 'cash-conflict', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
       headers: { 'Idempotency-Key': 'conflict-key' },
     })
     await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
-      body: { cash_session_id: 'cash-ok', items: [], payments: [] },
+      body: { cash_session_id: 'cash-ok', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
       headers: { 'Idempotency-Key': 'ok-key' },
     })
 
@@ -168,7 +168,7 @@ test('permanent queue conflict does not block later sales and expired items are 
     await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
-      body: { cash_session_id: 'cash-expired', items: [], payments: [] },
+      body: { cash_session_id: 'cash-expired', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
       headers: { 'Idempotency-Key': 'expired-key' },
     })
 
@@ -341,7 +341,7 @@ test('offline replay respects original intent age and never sends ambiguous lega
     if (!key) throw new Error('missing queue scope')
     const fixture = (id: string, createdAt: number) => ({
       id, createdAt, method: 'POST', path: '/api/v1/sales',
-      body: { cash_session_id: 'original-cash', items: [], payments: [] },
+      body: { cash_session_id: 'original-cash', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
       headers: { 'Idempotency-Key': id }, state: 'attention',
     })
     localStorage.setItem(key, JSON.stringify([
@@ -377,4 +377,64 @@ test('offline replay respects original intent age and never sends ambiguous lega
   expect(result.preserved.find((item) => item.id === 'old-pending')?.reason).toBe('retention_expired')
   expect(result.preserved.find((item) => item.id === 'ambiguous')?.reason).toBe('retention_unknown')
   expect(result.preserved.find((item) => item.id === 'future')?.reason).toBe('retention_unknown')
+})
+
+
+test('offline sales without a complete price assertion cannot retry, rebind or send', async ({ page }) => {
+  await page.goto('/login')
+  const keys: string[] = []
+  await page.route('**/api/v1/sales', async (route) => {
+    keys.push(route.request().headers()['idempotency-key'] ?? '')
+    await route.fulfill({ status: 201, contentType: 'application/json', body: '{}' })
+  })
+  const result = await page.evaluate(async () => {
+    const auth = await import('/src/lib/auth.ts')
+    const queue = await import('/src/lib/offlineQueue.ts')
+    const payload = btoa(JSON.stringify({ sub: 'snapshot-user', tenant_id: 'snapshot-tenant', exp: Math.floor(Date.now() / 1000) + 3600 }))
+    auth.setToken('x.' + payload.replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '') + '.x')
+    const key = auth.scopedStorageKey('sistemaemgo:offlineQueue:v2')
+    if (!key) throw new Error('missing queue scope')
+    const base = { product_id: 'synthetic-product', qty: 1, discount_value: 0 }
+    const valid = { ...base, expected_unit_price: 10 }
+    const cases = [
+      { id: 'missing', items: [base] },
+      { id: 'deprecated', items: [{ ...base, unit_price: 10 }] },
+      { id: 'partial', items: [valid, base] },
+      { id: 'null', items: [{ ...base, expected_unit_price: null }] },
+      { id: 'zero', items: [{ ...base, expected_unit_price: 0 }] },
+      { id: 'string', items: [{ ...base, expected_unit_price: '10' }] },
+      { id: 'empty', items: [] },
+      { id: 'valid', items: [valid] },
+    ].map(({ id, items }) => ({
+      id, method: 'POST', path: '/api/v1/sales', createdAt: Date.now(), intentCreatedAt: Date.now(),
+      state: 'pending', headers: { 'Idempotency-Key': id },
+      body: { cash_session_id: 'original-cash', items, payments: [{ method: 'pix', amount: 10 }] },
+    }))
+    localStorage.setItem(key, JSON.stringify(cases))
+    const loaded = queue.getQueueItems()
+    const blocked = []
+    for (const item of cases.filter(item => item.id !== 'valid')) {
+      blocked.push({ id: item.id, retry: await queue.retryQueueItem(item.id), rebind: await queue.rebindQueueItemToCashSession(item.id, 'other-cash') })
+    }
+    const flushed = await queue.flushQueue()
+    const remaining = queue.getQueueItems()
+    return {
+      loaded: loaded.filter(item => item.id !== 'valid').map(item => ({ state: item.state, reason: item.attentionReason })),
+      blocked, flushed,
+      preserved: remaining.every(item => {
+        const original = cases.find(candidate => candidate.id === item.id)
+        return original && JSON.stringify(item.body) === JSON.stringify(original.body) &&
+          item.headers?.['Idempotency-Key'] === original.id && item.intentCreatedAt === original.intentCreatedAt &&
+          item.state === 'attention' && item.attentionReason === 'price_snapshot_missing'
+      }),
+      remaining: remaining.length,
+    }
+  })
+  expect(result.loaded).toEqual(Array.from({ length: 7 }, () => ({ state: 'attention', reason: 'price_snapshot_missing' })))
+  expect(result.blocked.every(item => !item.retry && !item.rebind)).toBe(true)
+  expect(result.flushed.ok).toBe(true)
+  expect(result.flushed.processed).toBe(1)
+  expect(result.remaining).toBe(7)
+  expect(result.preserved).toBe(true)
+  expect(keys).toEqual(['valid'])
 })

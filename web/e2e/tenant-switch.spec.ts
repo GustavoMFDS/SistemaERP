@@ -162,11 +162,11 @@ test('tenant switch is blocked by pending, attention, and legacy queue records',
     const queue = await import('/src/lib/offlineQueue.ts')
     const pendingID = await queue.enqueueRequest({
       method: 'POST', path: '/api/v1/sales',
-      body: { cash_session_id: 'queue-guard-cash', items: [], payments: [] },
+      body: { cash_session_id: 'queue-guard-cash', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
     })
     const attentionID = await queue.enqueueRequest({
       method: 'POST', path: '/api/v1/sales',
-      body: { cash_session_id: 'queue-guard-cash', items: [], payments: [] },
+      body: { cash_session_id: 'queue-guard-cash', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
     })
     const key = auth.scopedStorageKey('sistemaemgo:offlineQueue:v2')
     if (!key) throw new Error('queue scope missing')
@@ -235,7 +235,7 @@ test('tenant switch rechecks a queue mutation waiting in another tab', async ({ 
     const state = window as Window & { __queueMutation?: Promise<string> }
     state.__queueMutation = queue.enqueueRequest({
       method: 'POST', path: '/api/v1/sales',
-      body: { cash_session_id: 'cross-tab-guard-cash', items: [], payments: [] },
+      body: { cash_session_id: 'cross-tab-guard-cash', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
     })
     return true
   })

@@ -1940,8 +1940,8 @@ export default function PDVPage() {
                 <div key={item.id} className="rounded-md border p-2 text-xs">
                   <div className="font-mono">{item.id}</div>
                   <div className="mt-1 text-gray-700">
-                    Motivo: {item.attentionReason === 'expired' ? 'Prazo de sincronização excedido' : item.attentionReason === 'request_rejected' ? 'Servidor pediu revisão' : item.attentionReason === 'legacy_migration' ? 'Venda de versão anterior' : item.attentionReason === 'retention_expired' ? 'Prazo seguro de 28 dias excedido' : item.attentionReason === 'retention_unknown' ? 'Data original não confiável' : item.attentionReason === 'price_changed' ? 'Preço do produto mudou' : 'Conferência necessária'} •{' '}
-                    {item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'
+                    Motivo: {item.attentionReason === 'expired' ? 'Prazo de sincronização excedido' : item.attentionReason === 'request_rejected' ? 'Servidor pediu revisão' : item.attentionReason === 'legacy_migration' ? 'Venda de versão anterior' : item.attentionReason === 'retention_expired' ? 'Prazo seguro de 28 dias excedido' : item.attentionReason === 'retention_unknown' ? 'Data original não confiável' : item.attentionReason === 'price_changed' ? 'Preço do produto mudou' : item.attentionReason === 'price_snapshot_missing' ? 'Preço original não comprovado' : 'Conferência necessária'} •{' '}
+                    {item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed' || item.attentionReason === 'price_snapshot_missing'
                       ? 'Reenvio e vinculação bloqueados. Confira no servidor antes de descartar ou ajustar manualmente.'
                       : 'Confira o registro antes de tentar novamente.'}
                   </div>
@@ -1949,7 +1949,7 @@ export default function PDVPage() {
                     <button
                       type="button"
                       onClick={() => void retryAttention(item.id)}
-                      disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'}
+                      disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed' || item.attentionReason === 'price_snapshot_missing'}
                       className="rounded-md border px-2 py-1 disabled:opacity-50"
                     >
                       Tentar novamente
@@ -1958,7 +1958,7 @@ export default function PDVPage() {
                       <button
                         type="button"
                         onClick={() => void rebindAttentionToCurrentCash(item.id)}
-                        disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'}
+                        disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed' || item.attentionReason === 'price_snapshot_missing'}
                         className="rounded-md border px-2 py-1 disabled:opacity-50"
                       >
                         Usar caixa atual

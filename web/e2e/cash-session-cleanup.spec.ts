@@ -120,7 +120,7 @@ test.describe('offline sale cash cleanup', () => {
           cash_session_id: cashSessionId,
           customer_id: null,
           discount_value: 0,
-          items: [{ product_id: productId, qty: 1, discount_value: 0 }],
+          items: [{ product_id: productId, qty: 1, discount_value: 0, expected_unit_price: 10 }],
           payments: [{ method: 'cash', amount: 10 }],
         },
       })

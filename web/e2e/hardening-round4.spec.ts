@@ -79,7 +79,7 @@ test('double finalize intent produces only one sale request', async ({ page }) =
   await waitForCashClosed(page)
 })
 
-test('rebinding an already committed legacy sale preserves key and cannot duplicate it', async ({
+test('rebinding an already committed sale with price assertion preserves key and cannot duplicate it', async ({
   page,
 }) => {
   await login(page)
@@ -106,7 +106,7 @@ test('rebinding an already committed legacy sale preserves key and cannot duplic
       cash_session_id: firstCash.id,
       customer_id: null,
       discount_value: 0,
-      items: [{ product_id: product.id, qty: 1, discount_value: 0 }],
+      items: [{ product_id: product.id, qty: 1, discount_value: 0, expected_unit_price: product.price_cash }],
       payments: [{ method: 'cash', amount: product.price_cash }],
     }
     const sale = await apiJson<{ id: string }>('/api/v1/sales', {

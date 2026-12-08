@@ -139,3 +139,7 @@ Carrinho suspenso e fila offline são conceitos diferentes:
 - O operador deve sincronizar ou reconciliar essas vendas antes do fechamento, preservando o período físico/financeiro em que elas ocorreram.
 - Carrinho suspenso não bloqueia fechamento porque ainda não é venda nem intenção finalizada e não está vinculado a uma sessão de caixa.
 - O bloqueio local complementa, mas não substitui, a validação server-side de sessão aberta usada na criação da venda.
+
+## Proteção de preço em registros offline antigos
+
+Uma venda enfileirada só é elegível para reenvio ou vinculação se todos os itens tiverem `expected_unit_price` numérico, finito e positivo. `unit_price` legado é ignorado pelo servidor e não constitui uma asserção de preço. Ausência ou invalidez do snapshot coloca a intenção em `price_snapshot_missing`, preservando payload, pagamentos, chave e idade original. Não inferir preço atual, converter campo antigo ou gerar nova chave automaticamente. Consulte a venda no servidor antes de descarte ou reconciliação explícita. Os limites de retenção têm precedência. O contrato online da API não muda.

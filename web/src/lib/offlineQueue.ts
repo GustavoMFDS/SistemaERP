@@ -2,7 +2,7 @@ import { APIError, apiJson, captureSessionGuard, errorMessage } from './api'
 import { accountScopedStorageKeys, scopedStorageKey } from './auth'
 
 type QueueState = 'pending' | 'attention'
-export type AttentionReason = 'expired' | 'request_rejected' | 'legacy_migration' | 'retention_expired' | 'retention_unknown' | 'price_changed'
+export type AttentionReason = 'expired' | 'request_rejected' | 'legacy_migration' | 'retention_expired' | 'retention_unknown' | 'price_changed' | 'price_snapshot_missing'
 
 export type QueuedRequest = {
   id: string
@@ -122,6 +122,20 @@ function applyRetentionBlock(item: QueuedRequest, reason: AttentionReason): void
     : 'Venda fora do prazo seguro de reenvio (28 dias). Confira no servidor antes de descartar ou ajustar manualmente.'
 }
 
+// The current server treats legacy unit_price as deprecated and ignores it.
+// Only the original expected_unit_price is an enforceable price assertion.
+function saleHasPriceSnapshots(item: QueuedRequest): boolean {
+  if (!item.path.includes('/api/v1/sales')) return true
+  if (!item.body || typeof item.body !== 'object') return false
+  const { items } = item.body as { items?: unknown }
+  if (!Array.isArray(items) || items.length === 0) return false
+  return items.every((raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return false
+    const price = (raw as { expected_unit_price?: unknown }).expected_unit_price
+    return typeof price === 'number' && Number.isFinite(price) && price > 0
+  })
+}
+
 function loadQueue(persistChanges = true): QueuedRequest[] {
   const key = queueKey()
   if (!key) return []
@@ -164,6 +178,15 @@ function loadQueue(persistChanges = true): QueuedRequest[] {
     if (blocked) {
       if (item.state !== 'attention' || item.attentionReason !== blocked) {
         applyRetentionBlock(item, blocked)
+        changed = true
+      }
+      continue
+    }
+    if (!saleHasPriceSnapshots(item)) {
+      if (item.state !== 'attention' || item.attentionReason !== 'price_snapshot_missing') {
+        item.state = 'attention'
+        item.attentionReason = 'price_snapshot_missing'
+        item.lastError = 'Venda sem snapshot confiável de preço. Confira no servidor antes de reenviar ou vincular a outro caixa.'
         changed = true
       }
       continue
@@ -346,7 +369,7 @@ export function retryQueueItem(id: string): Promise<boolean> {
 function retryQueueItemLocked(id: string): boolean {
   const queue = loadQueue()
   const item = queue.find((candidate) => candidate.id === id)
-  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || retentionBlock(item, Date.now())) return false
+  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || item.attentionReason === 'price_snapshot_missing' || retentionBlock(item, Date.now())) return false
 
   item.state = 'pending'
   item.createdAt = Date.now()
@@ -404,7 +427,7 @@ function rebindQueueItemToCashSessionLocked(id: string, cashSessionId: string): 
 
   const queue = loadQueue()
   const item = queue.find((candidate) => candidate.id === id)
-  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || !item.path.includes('/api/v1/sales') || retentionBlock(item, Date.now())) return false
+  if (!item || item.state !== 'attention' || item.attentionReason === 'price_changed' || item.attentionReason === 'price_snapshot_missing' || !item.path.includes('/api/v1/sales') || retentionBlock(item, Date.now())) return false
   if (!item.body || typeof item.body !== 'object') return false
 
   const body = item.body as Record<string, unknown>
