@@ -382,3 +382,56 @@ test('logout is blocked while legacy offline work is unresolved', async ({ page 
   await expect(page).toHaveURL(/\/login$/)
   expect(logoutCalls).toBe(1)
 })
+
+
+test('account logout preserves foreign queues and recovery records, blocks other company pending data', async ({ page }) => {
+  await login(page)
+  const fixture = await page.evaluate(async () => {
+    const auth = await import('/src/lib/auth.ts')
+    const scope = auth.getSessionScope()
+    const [tenant, user] = scope.split(':')
+    if (!tenant || !user) throw new Error('missing authenticated scope')
+    const alternate = crypto.randomUUID()
+    const foreign = crypto.randomUUID()
+    const key = (namespace: string, company: string, account: string) =>
+      namespace + ':' + encodeURIComponent(company + ':' + account)
+    const queue = 'sistemaemgo:offlineQueue:v2'
+    const products = 'sistemaemgo:productsCache:v2'
+    const cash = 'sistemaemgo:cashSession:v2'
+    const own = [key(products, tenant, user), key(products, alternate, user), key(cash, tenant, user), key(cash, alternate, user), key(queue, tenant, user), key(queue, alternate, user)]
+    const other = [key(products, tenant, foreign), key(cash, tenant, foreign), key(queue, tenant, foreign)]
+    const recovery = key('synthetic:recovery', alternate, user)
+    const pending = own[5]
+    for (const k of [...own, ...other, recovery]) localStorage.setItem(k, k.startsWith(queue + ':') ? '[]' : 'synthetic')
+    localStorage.setItem(other[2], '[{"foreign":true}]')
+    localStorage.setItem(pending, 'unreadable synthetic queue')
+    return { own, other, recovery, pending }
+  })
+  let logoutCalls = 0
+  await page.route('**/api/v1/auth/logout', async (route) => {
+    logoutCalls++
+    await route.continue()
+  })
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await expect(page.getByText(/1 venda.*guardada.*neste dispositivo/)).toBeVisible()
+  expect(logoutCalls).toBe(0)
+  expect(await page.evaluate(key => localStorage.getItem(key), fixture.pending)).toBe('unreadable synthetic queue')
+  await page.evaluate(key => localStorage.setItem(key, '[{"id":"synthetic-pending"}]'), fixture.pending)
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await expect.poll(() => logoutCalls).toBe(0)
+  await expect(page).toHaveURL(/\/home$/)
+  expect(await page.evaluate(key => localStorage.getItem(key), fixture.pending)).toBe('[{"id":"synthetic-pending"}]')
+  // Explicit synthetic fixture reconciliation only; never auto-discard real data.
+  await page.evaluate(key => localStorage.setItem(key, '[]'), fixture.pending)
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  expect(logoutCalls).toBe(1)
+  const remaining = await page.evaluate(({ own, other, recovery }) => ({
+    own: own.map(key => localStorage.getItem(key)),
+    other: other.map(key => localStorage.getItem(key)),
+    recovery: localStorage.getItem(recovery),
+  }), fixture)
+  expect(remaining.own).toEqual(fixture.own.map(() => null))
+  expect(remaining.other).toEqual(['synthetic', 'synthetic', '[{"foreign":true}]'])
+  expect(remaining.recovery).toBe('synthetic')
+})
