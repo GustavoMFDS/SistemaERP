@@ -127,7 +127,7 @@ func TestPrivacyExportLimitAndAuditCommit(t *testing.T) {
 	}
 	type exportResult struct {
 		data map[string]any
-		err error
+		err  error
 	}
 	result := make(chan exportResult, 1)
 	go func() {
