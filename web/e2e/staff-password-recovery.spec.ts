@@ -57,14 +57,16 @@ test('recuperação presencial consome link único e revoga sessões anteriores'
         method: 'POST', path: '/api/v1/sales',
         body: {
           cash_session_id: crypto.randomUUID(),
-          items: [{ product_id: crypto.randomUUID(), qty: 1, discount_value: 0 }],
+          items: [{ product_id: crypto.randomUUID(), qty: 1, discount_value: 0, expected_unit_price: 10 }],
           discount_value: 0, payments: [{ method: 'cash', amount: 10 }],
         },
       })
       const item = getQueueItems().find((candidate) => candidate.id === id)
-      return { id, key: item?.headers?.['Idempotency-Key'] }
+      return { id, key: item?.headers?.['Idempotency-Key'], state: item?.state, body: item?.body, intentCreatedAt: item?.intentCreatedAt }
     })
     expect(pendingOffline.key).toBe(pendingOffline.id)
+    expect(pendingOffline.state).toBe('pending')
+    expect(pendingOffline.intentCreatedAt).toBeGreaterThan(0)
 
     await page.goto('/staff')
     const row = page.getByRole('region', { name: 'Equipe da loja' })
@@ -165,10 +167,12 @@ test('recuperação presencial consome link único e revoga sessões anteriores'
       const { getQueueItems } = await import('/src/lib/offlineQueue.ts')
       return getQueueItems().map((item) => ({
         id: item.id, key: item.headers?.['Idempotency-Key'], state: item.state,
+        body: item.body, intentCreatedAt: item.intentCreatedAt,
       }))
     })
     expect(restoredQueue).toContainEqual({
       id: pendingOffline.id, key: pendingOffline.key, state: 'pending',
+      body: pendingOffline.body, intentCreatedAt: pendingOffline.intentCreatedAt,
     })
   } finally {
     await resetContext.close()
