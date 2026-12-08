@@ -482,3 +482,44 @@ test('logout preserves queue changed while server revocation is in flight', asyn
   ], fixture)
   expect(remaining).toEqual([fixture.raw, 'unreadable synthetic queue', null])
 })
+
+
+test('account logout treats blank queues as empty but refuses nonblank malformed records', async ({ page }) => {
+  await login(page)
+  const fixture = await page.evaluate(async () => {
+    const { getSessionScope } = await import('/src/lib/auth.ts')
+    const queue = await import('/src/lib/offlineQueue.ts')
+    const [tenant, user] = getSessionScope().split(':')
+    if (!tenant || !user) throw new Error('missing authenticated scope')
+    const key = (company: string) => 'sistemaemgo:offlineQueue:v2:' + encodeURIComponent(company + ':' + user)
+    const current = key(tenant)
+    const alternate = key(crypto.randomUUID())
+    const malformed = key(crypto.randomUUID())
+    localStorage.setItem(current, '')
+    localStorage.setItem(alternate, '  \t\n  ')
+    localStorage.setItem(malformed, 'null')
+    return {
+      current, alternate, malformed,
+      currentTotal: queue.getQueueSummary().total,
+      accountTotal: queue.accountQueueLogoutState().total,
+    }
+  })
+  expect(fixture.currentTotal).toBe(0)
+  expect(fixture.accountTotal).toBe(1)
+  let logoutCalls = 0
+  await page.route('**/api/v1/auth/logout', async (route) => {
+    logoutCalls++
+    await route.continue()
+  })
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await expect(page.getByText(/1 venda.*guardada.*neste dispositivo/)).toBeVisible()
+  expect(logoutCalls).toBe(0)
+  expect(await page.evaluate(key => localStorage.getItem(key), fixture.malformed)).toBe('null')
+  // Resolve the deliberately malformed synthetic fixture explicitly.
+  await page.evaluate(key => localStorage.setItem(key, '[]'), fixture.malformed)
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  expect(logoutCalls).toBe(1)
+  expect(await page.evaluate(({ current, alternate, malformed }) =>
+    [current, alternate, malformed].map(key => localStorage.getItem(key)), fixture)).toEqual([null, null, null])
+})

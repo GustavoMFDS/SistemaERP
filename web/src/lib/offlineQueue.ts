@@ -227,9 +227,14 @@ export function accountQueueLogoutState(): { total: number; emptyQueues: { key: 
   for (const key of accountScopedStorageKeys(QUEUE_NAMESPACE)) {
     const raw = localStorage.getItem(key)
     if (raw === null) continue
+    // Match loadQueue/unreadableQueueCount: whitespace alone contains
+    // no serialized intent. Nonblank malformed storage still blocks logout.
+    if (raw.trim() === '') {
+      emptyQueues.push({ key, raw })
+      continue
+    }
     const parsed = safeJsonParse<unknown>(raw)
     if (!Array.isArray(parsed)) {
-      // Even empty or malformed raw storage needs explicit reconciliation.
       total++
     } else if (parsed.length > 0) {
       total += parsed.length
