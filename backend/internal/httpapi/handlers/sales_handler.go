@@ -49,6 +49,9 @@ func (h *SalesHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	if !requireRouteUUID(w, r, id) {
+		return
+	}
 	sale, items, pays, err := h.svc.Get(r.Context(), au.TenantID, id)
 	if err != nil {
 		if err == common.ErrNotFound {
@@ -129,6 +132,9 @@ func (h *SalesHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saleID := chi.URLParam(r, "id")
+	if !requireRouteUUID(w, r, saleID) {
+		return
+	}
 	var req salesapp.SaleCancelRequest
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
