@@ -18,8 +18,19 @@ test('audit rejects invalid filters and privacy rejects malformed or missing req
         throw error
       }
     }
+    async function postStatus(path: string, body: object) {
+      try {
+        await apiJson(path, { method: 'POST', body: JSON.stringify(body) })
+        return 200
+      } catch (error) {
+        if (error instanceof APIError) return error.status
+        throw error
+      }
+    }
     const missing = crypto.randomUUID()
     return {
+      unidentifiedConsent: await postStatus('/api/v1/privacy/consents', { subject_type: 'customer', purpose: 'synthetic', consent_text_version: 'v1', source: 'ci' }),
+      customerBlock: await postStatus('/api/v1/privacy/requests', { subject_type: 'customer', request_type: 'blocking', requester_email: 'synthetic@example.invalid' }),
       actor: await status('/api/v1/audit/logs?actor_user_id=not-a-uuid'),
       timestamp: await status('/api/v1/audit/logs?from=not-a-timestamp'),
       reverse: await status('/api/v1/audit/logs?from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z'),
@@ -32,6 +43,7 @@ test('audit rejects invalid filters and privacy rejects malformed or missing req
     }
   })
   expect(statuses).toEqual({
+    unidentifiedConsent: 422, customerBlock: 422,
     actor: 422, timestamp: 422, reverse: 422, equal: 200,
     exportMalformed: 422, blockMalformed: 422, anonymizeMalformed: 422,
     getMissing: 404, exportMissing: 404,

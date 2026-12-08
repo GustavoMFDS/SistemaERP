@@ -11,6 +11,7 @@ import (
 	"github.com/example/sistemaemgo/internal/httpapi/middleware"
 	"github.com/example/sistemaemgo/internal/modules/audit"
 	"github.com/example/sistemaemgo/internal/modules/common"
+	"github.com/google/uuid"
 )
 
 type APIError struct {
@@ -133,4 +134,14 @@ func recordAudit(auditSvc *audit.Service, r *http.Request, tenantID, actorID, ac
 		IP:           ip,
 		UserAgent:    userAgent,
 	})
+}
+
+// Validate at the HTTP boundary without rewriting accepted identifiers. Cash
+// movement idempotency hashes include the original session ID representation.
+func requireRouteUUID(w http.ResponseWriter, r *http.Request, id string) bool {
+	if _, err := uuid.Parse(id); err != nil {
+		writeError(w, r, http.StatusUnprocessableEntity, "validation_error", "identificador invalido", nil)
+		return false
+	}
+	return true
 }
