@@ -1,5 +1,5 @@
 import { APIError, apiJson, captureSessionGuard, errorMessage } from './api'
-import { scopedStorageKey } from './auth'
+import { accountScopedStorageKeys, scopedStorageKey } from './auth'
 
 type QueueState = 'pending' | 'attention'
 export type AttentionReason = 'expired' | 'request_rejected' | 'legacy_migration' | 'retention_expired' | 'retention_unknown' | 'price_changed'
@@ -217,6 +217,32 @@ export function getQueueSummaryForCashSession(cashSessionId: string): QueueSumma
 
 export function getQueueCount(): number {
   return getQueueSummary().total
+}
+
+// Read all account queues without rewriting or claiming another tenant's
+// records. Malformed nonempty storage is a pending record, not an empty queue.
+export function accountQueueLogoutState(): { total: number; emptyQueues: { key: string; raw: string }[] } {
+  let total = 0
+  const emptyQueues: { key: string; raw: string }[] = []
+  for (const key of accountScopedStorageKeys(QUEUE_NAMESPACE)) {
+    const raw = localStorage.getItem(key)
+    if (raw === null) continue
+    // Match loadQueue/unreadableQueueCount: whitespace alone contains
+    // no serialized intent. Nonblank malformed storage still blocks logout.
+    if (raw.trim() === '') {
+      emptyQueues.push({ key, raw })
+      continue
+    }
+    const parsed = safeJsonParse<unknown>(raw)
+    if (!Array.isArray(parsed)) {
+      total++
+    } else if (parsed.length > 0) {
+      total += parsed.length
+    } else {
+      emptyQueues.push({ key, raw })
+    }
+  }
+  return { total, emptyQueues }
 }
 
 export function getLegacyQueueCount(): number {

@@ -124,7 +124,8 @@ Carrinho suspenso e fila offline são conceitos diferentes:
 
 - Carrinho suspenso é apenas rascunho local, escopado por tenant+usuário; não cria venda nem reserva estoque.
 - O navegador mantém no máximo 20 carrinhos suspensos e rejeita o próximo em vez de descartar silenciosamente um rascunho antigo.
-- Se houver qualquer item na fila offline, o logout é bloqueado até sincronização, reconciliação ou descarte explícito item a item no PDV.
+- Se houver qualquer item na fila offline de qualquer CNPJ da conta, o logout é bloqueado até sincronização, reconciliação ou descarte explícito. Armazenamento ilegível não vazio também bloqueia a saída. Valores ausentes, vazios, compostos apenas por espaços ou arrays JSON vazios não representam intenções pendentes, em conformidade com a leitura da fila no PDV.
+- Após confirmação da revogação no servidor, apenas as chaves de fila originalmente vazias e com conteúdo inalterado são elegíveis para limpeza. Filas modificadas durante a requisição são preservadas. A releitura é complementar ao Web Lock, não um compare-and-delete atômico contra escritores que ignoram o bloqueio.
 - A fila legada global também bloqueia logout enquanto não for importada ou descartada explicitamente, evitando que trabalho não escopado fique disponível para o próximo usuário autenticado no mesmo navegador.
 - Falha ao revogar a sessão no servidor preserva token e todo o estado local.
 - Carrinhos suspensos permanecem salvos no escopo tenant+usuário após logout e reaparecem quando o mesmo operador entra novamente.
