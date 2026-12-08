@@ -49,6 +49,9 @@ func (h *ProductsHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	if !requireRouteUUID(w, r, id) {
+		return
+	}
 	p, err := h.svc.Get(r.Context(), au.TenantID, id)
 	if err != nil {
 		if err == common.ErrNotFound {
@@ -125,6 +128,9 @@ func (h *ProductsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	if !requireRouteUUID(w, r, id) {
+		return
+	}
 	var req invapp.ProductUpdateRequest
 	if err := readJSON(w, r, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
