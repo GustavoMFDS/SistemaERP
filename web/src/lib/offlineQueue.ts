@@ -221,9 +221,9 @@ export function getQueueCount(): number {
 
 // Read all account queues without rewriting or claiming another tenant's
 // records. Malformed nonempty storage is a pending record, not an empty queue.
-export function accountQueueLogoutState(): { total: number; emptyKeys: string[] } {
+export function accountQueueLogoutState(): { total: number; emptyQueues: { key: string; raw: string }[] } {
   let total = 0
-  const emptyKeys: string[] = []
+  const emptyQueues: { key: string; raw: string }[] = []
   for (const key of accountScopedStorageKeys(QUEUE_NAMESPACE)) {
     const raw = localStorage.getItem(key)
     if (raw === null) continue
@@ -234,10 +234,10 @@ export function accountQueueLogoutState(): { total: number; emptyKeys: string[] 
     } else if (parsed.length > 0) {
       total += parsed.length
     } else {
-      emptyKeys.push(key)
+      emptyQueues.push({ key, raw })
     }
   }
-  return { total, emptyKeys }
+  return { total, emptyQueues }
 }
 
 export function getLegacyQueueCount(): number {

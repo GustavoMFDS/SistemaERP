@@ -437,3 +437,48 @@ test('account logout preserves foreign queues and recovery records, blocks other
   expect(remaining.other).toEqual(['synthetic', 'synthetic', '[{"foreign":true}]'])
   expect(remaining.recovery).toEqual(['synthetic', 'synthetic', 'synthetic'])
 })
+
+
+test('logout preserves queue changed while server revocation is in flight', async ({ page }) => {
+  await login(page)
+  const fixture = await page.evaluate(async () => {
+    const { getSessionScope } = await import('/src/lib/auth.ts')
+    const [tenant, user] = getSessionScope().split(':')
+    if (!tenant || !user) throw new Error('missing authenticated scope')
+    const key = (company: string) => 'sistemaemgo:offlineQueue:v2:' + encodeURIComponent(company + ':' + user)
+    const changed = key(tenant)
+    const unreadable = key(crypto.randomUUID())
+    const unchanged = key(crypto.randomUUID())
+    for (const k of [changed, unreadable, unchanged]) localStorage.setItem(k, '[]')
+    const raw = JSON.stringify([{
+      id: crypto.randomUUID(),
+      createdAt: Date.now(),
+      method: 'POST',
+      path: '/api/v1/sales',
+      state: 'attention',
+      attentionReason: 'retention_unknown',
+      body: { synthetic: true },
+    }])
+    return { changed, unreadable, unchanged, raw }
+  })
+  let logoutCalls = 0
+  await page.route('**/api/v1/auth/logout', async (route) => {
+    logoutCalls++
+    // Simulate a legacy writer that ignores the queue lock after the empty
+    // snapshot has been read. Do not enqueue or replay any actual sale.
+    await page.evaluate(({ changed, unreadable, raw }) => {
+      localStorage.setItem(changed, raw)
+      localStorage.setItem(unreadable, 'unreadable synthetic queue')
+    }, fixture)
+    await route.continue()
+  })
+  await page.getByRole('button', { name: 'Sair', exact: true }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  expect(logoutCalls).toBe(1)
+  const remaining = await page.evaluate(({ changed, unreadable, unchanged }) => [
+    localStorage.getItem(changed),
+    localStorage.getItem(unreadable),
+    localStorage.getItem(unchanged),
+  ], fixture)
+  expect(remaining).toEqual([fixture.raw, 'unreadable synthetic queue', null])
+})

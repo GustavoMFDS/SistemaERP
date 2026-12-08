@@ -105,7 +105,6 @@ export default function Layout() {
           const keys = [
             ...accountCashStorageKeys(),
             ...accountScopedStorageKeys(PRODUCTS_CACHE_NAMESPACE),
-            ...pending.emptyKeys,
           ]
           // Capture exact account keys before revocation. Never delete carts,
           // import recovery, legacy/unowned data, or another account's records.
@@ -114,6 +113,16 @@ export default function Layout() {
             try { localStorage.removeItem(key) } catch {
               // Server revocation succeeded. Do not retain live access or
               // pretend it failed because local storage cleanup was blocked.
+              console.warn('Logout confirmado; limpeza local indisponível.')
+            }
+          }
+          // A legacy writer may not honor Web Locks. Never delete a queue
+          // that changed while the server confirmed revocation. This is a
+          // best-effort check, not a cross-tab atomic compare-and-delete.
+          for (const { key, raw } of pending.emptyQueues) {
+            try {
+              if (localStorage.getItem(key) === raw) localStorage.removeItem(key)
+            } catch {
               console.warn('Logout confirmado; limpeza local indisponível.')
             }
           }
