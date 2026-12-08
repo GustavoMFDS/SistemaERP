@@ -112,3 +112,46 @@ test('retail modules reject malformed UUIDs before database access', async ({ pa
   expect(statuses.reconcilePayment).toBe(422)
   expect(statuses.settleRefund).toBe(422)
 })
+
+
+test('duplicate product SKU returns conflict without creating another product', async ({ page }) => {
+  test.skip(process.env.E2E_DISPOSABLE_DATABASE !== '1', 'requires an explicitly disposable backend')
+  await login(page)
+  const result = await page.evaluate(async () => {
+    const { APIError, apiJson } = await import('/src/lib/api.ts')
+    type Product = {
+      id: string; category_id: string | null; sku: string; name: string; description: string | null
+      unit: string; cost_price: number; price_cash: number; promo_price: number | null
+      min_stock: number; active: boolean
+    }
+    const before = await apiJson<{ items: Product[]; total: number }>('/api/v1/products?limit=1&offset=0')
+    const product = before.items[0]
+    if (!product || !product.sku || product.price_cash <= 0) throw new Error('valid seeded product required')
+    const original = await apiJson<Product>('/api/v1/products/' + encodeURIComponent(product.id))
+    let status = 0
+    let code = ''
+    try {
+      await apiJson('/api/v1/products', {
+        method: 'POST',
+        body: {
+          category_id: original.category_id, sku: original.sku, barcode: null,
+          name: original.name, description: original.description, unit: original.unit,
+          cost_price: original.cost_price, price_cash: original.price_cash,
+          promo_price: original.promo_price, min_stock: original.min_stock, active: original.active,
+        },
+      })
+      status = 201
+    } catch (error) {
+      if (!(error instanceof APIError)) throw error
+      status = error.status
+      code = JSON.parse(error.bodyText ?? '{}').code ?? ''
+    }
+    const after = await apiJson<{ items: Product[]; total: number }>('/api/v1/products?limit=1&offset=0')
+    const persisted = await apiJson<Product>('/api/v1/products/' + encodeURIComponent(product.id))
+    return { status, code, beforeTotal: before.total, afterTotal: after.total, original, persisted }
+  })
+  expect(result.status).toBe(409)
+  expect(result.code).toBe('conflict')
+  expect(result.afterTotal).toBe(result.beforeTotal)
+  expect(result.persisted).toEqual(result.original)
+})
