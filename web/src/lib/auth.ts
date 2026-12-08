@@ -34,8 +34,9 @@ export function setToken(token: string): void {
 
 export function clearToken(): void {
   accessToken = ''
-  sessionStorage.removeItem('auth_token')
-  localStorage.removeItem('auth_token')
+  // Revocation of in-memory access must not depend on browser storage.
+  try { sessionStorage.removeItem('auth_token') } catch { /* Storage unavailable. */ }
+  try { localStorage.removeItem('auth_token') } catch { /* Storage unavailable. */ }
   emitToken()
 }
 
@@ -82,6 +83,30 @@ export function getSessionScope(): string {
 export function scopedStorageKey(namespace: string): string | null {
   const scope = getSessionScope()
   return scope ? `${namespace}:${encodeURIComponent(scope)}` : null
+}
+
+// Only keys in the exact namespace and exact authenticated account are
+// eligible. Other accounts, unscoped legacy data and recovery drafts are not.
+export function accountScopedStorageKeys(namespace: string): string[] {
+  const scope = getSessionScope()
+  if (!scope) throw new Error('authenticated tenant/user scope is required')
+  const user = decodeAccessClaims(accessToken)?.sub
+  if (!user || user.includes(':')) throw new Error('invalid account scope')
+  const prefix = namespace + ':'
+  const keys: string[] = []
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i)
+    if (!key?.startsWith(prefix)) continue
+    let decoded: string
+    try { decoded = decodeURIComponent(key.slice(prefix.length)) } catch { continue }
+    const parts = decoded.split(':')
+    if (parts.length === 2 && parts[0] && parts[1] === user) keys.push(key)
+  }
+  return keys
+}
+
+export function accountCashStorageKeys(): string[] {
+  return accountScopedStorageKeys(CASH_SESSION_NAMESPACE)
 }
 
 export function clearScopedStorage(namespace: string): void {
