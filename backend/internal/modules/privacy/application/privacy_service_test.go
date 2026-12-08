@@ -231,3 +231,15 @@ func TestConsentRequiresIdentifiedSubject(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomerBlockingRequestIsRejected(t *testing.T) {
+	repo := &fakePrivacyRepo{}
+	svc := NewService(repo)
+	subject := "11111111-1111-1111-1111-111111111111"
+	id, err := svc.CreateRequest(context.Background(), "tenant-1", "actor-1", "req-1", CreateRequest{
+		SubjectType: "customer", SubjectID: &subject, RequestType: "blocking",
+	}, audit.Event{ActorUserID: "actor-1"})
+	if err != common.ErrValidation || id != "" || repo.createdTenant != "" {
+		t.Fatalf("customer blocking request accepted: id=%q err=%v", id, err)
+	}
+}

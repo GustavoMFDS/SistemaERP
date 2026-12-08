@@ -1023,7 +1023,7 @@ All privacy routes require JWT auth and RBAC permissions `privacy:read` or `priv
 }
 ```
 
-Supported `subject_type`: `customer`, `user`. Supported `request_type`: `export`, `correction`, `anonymization`, `deletion`, `blocking`.
+Supported `subject_type`: `customer`, `user`. Supported `request_type`: `export`, `correction`, `anonymization`, `deletion`, `blocking`. New blocking requests require `subject_type=user`.
 
 ### GET `/privacy/requests`
 
@@ -1045,15 +1045,15 @@ Allowed transitions are `open -> in_progress`, `open -> rejected`, `open -> canc
 
 ### POST `/privacy/requests/{id}/export`
 
-Exports available personal data for `customer` or `user` subjects. Fiscal/accounting records are not deleted by this operation. Each included collection is limited to 200 records; a section with more records returns HTTP 422 `export_limit` without a partial export or success audit. A controlled full-export procedure is required for larger histories; this endpoint does not provide pagination. Query, scan or iteration errors return no export. Success requires committing the audit before releasing the payload.
+Requires an identified subject and an `export` request in `in_progress` status. Exports available personal data for `customer` or `user` subjects. Fiscal/accounting records are not deleted by this operation. Each included collection is limited to 200 records; a section with more records returns HTTP 422 `export_limit` without a partial export or success audit. A controlled full-export procedure is required for larger histories; this endpoint does not provide pagination. Query, scan or iteration errors return no export. Success requires committing the audit before releasing the payload.
 
 ### POST `/privacy/requests/{id}/anonymize`
 
-Anonymizes supported personal fields while preserving fiscal/accounting record integrity.
+Requires an `anonymization` or `deletion` request in `in_progress` status. Anonymizes supported personal fields while preserving fiscal/accounting record integrity. On success the request becomes `completed` in the same transaction as the mutation and audit.
 
 ### POST `/privacy/requests/{id}/block`
 
-Inactivates supported subjects where applicable. Currently user accounts can be blocked.
+Requires a `blocking` request for an identified user in `in_progress` status. Inactivates the tenant membership where applicable. On success the request becomes `completed` in the same transaction as the mutation and audit. Subject actions serialize with cancellation and reject incompatible states or types with HTTP 409. Existing administrator, shared identity and open cash restrictions remain in force.
 
 ### POST `/privacy/consents`
 
