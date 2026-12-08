@@ -465,4 +465,124 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		t.Fatalf("expected one committed status audit, got %d err=%v", count, err)
 	}
 
+	t.Run("concurrent membership revocation fences all four mutations", func(t *testing.T) {
+		if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+			t.Skip("requires hosted disposable integration database")
+		}
+		cfg, err := pgxpool.ParseConfig(dsn)
+		if err != nil || cfg.ConnConfig.Host != "localhost" || cfg.ConnConfig.Port != 5433 || cfg.ConnConfig.Database != "sistemaemgo" {
+			t.Fatal("unexpected integration database configuration")
+		}
+		cfg.MaxConns = 1
+		appName := "privacy-fence-" + uuid.NewString()
+		cfg.ConnConfig.RuntimeParams["application_name"] = appName
+		worker, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer worker.Close()
+		concurrentRepo := privacyinfra.NewRepo(worker)
+		concurrentSvc := privacyapp.NewService(concurrentRepo)
+		freshConsent, err := svc.RecordConsent(ctx, a, "concurrency-setup", consent, goodAudit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot := func() [3]int {
+			t.Helper()
+			var n [3]int
+			err := pool.QueryRow(ctx, "SELECT (SELECT count(*) FROM data_subject_requests WHERE tenant_id=$1), (SELECT count(*) FROM consent_records WHERE tenant_id=$1), (SELECT count(*) FROM audit_logs WHERE tenant_id=$1)", a).Scan(&n[0], &n[1], &n[2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		before := snapshot()
+		cases := []struct {
+			name string
+			call func(context.Context) error
+		}{
+			{"request_create", func(run context.Context) error {
+				_, err := concurrentSvc.CreateRequest(run, a, admin, "revocation-race", createRequest, goodAudit)
+				return err
+			}},
+			{"request_status", func(run context.Context) error {
+				return concurrentRepo.UpdateRequestStatus(run, a, request, "in_progress", "cancelled", nil, statusEvent)
+			}},
+			{"consent_create", func(run context.Context) error {
+				_, err := concurrentSvc.RecordConsent(run, a, "revocation-race", consent, goodAudit)
+				return err
+			}},
+			{"consent_revoke", func(run context.Context) error {
+				return concurrentSvc.RevokeConsent(run, a, freshConsent, goodAudit)
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				run, stop := context.WithTimeout(ctx, 5*time.Second)
+				defer stop()
+				if _, err := pool.Exec(run, "UPDATE user_tenants SET active=true WHERE tenant_id=$1 AND user_id=$2", a, admin); err != nil {
+					t.Fatal(err)
+				}
+				blocker, err := pool.Begin(run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer blocker.Rollback(context.Background())
+				var pid int32
+				if err := blocker.QueryRow(run, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := blocker.Exec(run, "UPDATE user_tenants SET active=false WHERE tenant_id=$1 AND user_id=$2", a, admin); err != nil {
+					t.Fatal(err)
+				}
+				result := make(chan error, 1)
+				go func() { result <- tc.call(run) }()
+				// Observe the actual blocking backend, not a fixed sleep or
+				// a timing assumption about when the worker reached its guard.
+				for {
+					var blocked bool
+					if err := pool.QueryRow(run, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(pid)))", appName, pid).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					if blocked {
+						break
+					}
+					select {
+					case err := <-result:
+						t.Fatalf("mutation escaped revocation lock: %v", err)
+					case <-run.Done():
+						t.Fatal("revocation blocker was not observed")
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				if err := blocker.Commit(run); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case err := <-result:
+					if !errors.Is(err, common.ErrForbidden) {
+						t.Fatalf("revoked actor mutation: %v", err)
+					}
+				case <-run.Done():
+					t.Fatal("mutation did not finish after revocation")
+				}
+				if got := snapshot(); got != before {
+					t.Fatalf("refused operation changed record/audit counts: got %v want %v", got, before)
+				}
+				current, err := repo.GetRequest(run, a, request)
+				if err != nil || current.Status != "in_progress" {
+					t.Fatal("refused operation changed request")
+				}
+				var withdrawn bool
+				if err := pool.QueryRow(run, "SELECT withdrawn_at IS NOT NULL FROM consent_records WHERE tenant_id=$1 AND id=$2", a, freshConsent).Scan(&withdrawn); err != nil || withdrawn {
+					t.Fatal("refused operation withdrew consent")
+				}
+			})
+		}
+		// Restore only the synthetic actor created by this test.
+		if _, err := pool.Exec(ctx, "UPDATE user_tenants SET active=true WHERE tenant_id=$1 AND user_id=$2", a, admin); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 }
