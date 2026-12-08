@@ -400,9 +400,9 @@ test('account logout preserves foreign queues and recovery records, blocks other
     const cash = 'sistemaemgo:cashSession:v2'
     const own = [key(products, tenant, user), key(products, alternate, user), key(cash, tenant, user), key(cash, alternate, user), key(queue, tenant, user), key(queue, alternate, user)]
     const other = [key(products, tenant, foreign), key(cash, tenant, foreign), key(queue, tenant, foreign)]
-    const recovery = key('synthetic:recovery', alternate, user)
+    const recovery = ['sistemaemgo:suspendedCarts:v1', 'sistemaemgo:pendingOpeningStock:v1', 'sistemaemgo:pendingProductImport:v1'].map(namespace => key(namespace, alternate, user))
     const pending = own[5]
-    for (const k of [...own, ...other, recovery]) localStorage.setItem(k, k.startsWith(queue + ':') ? '[]' : 'synthetic')
+    for (const k of [...own, ...other, ...recovery]) localStorage.setItem(k, k.startsWith(queue + ':') ? '[]' : 'synthetic')
     localStorage.setItem(other[2], '[{"foreign":true}]')
     localStorage.setItem(pending, 'unreadable synthetic queue')
     return { own, other, recovery, pending }
@@ -418,7 +418,9 @@ test('account logout preserves foreign queues and recovery records, blocks other
   expect(await page.evaluate(key => localStorage.getItem(key), fixture.pending)).toBe('unreadable synthetic queue')
   await page.evaluate(key => localStorage.setItem(key, '[{"id":"synthetic-pending"}]'), fixture.pending)
   await page.getByRole('button', { name: 'Sair', exact: true }).click()
-  await expect.poll(() => logoutCalls).toBe(0)
+  await expect(page.getByText(/1 venda.*guardada.*neste dispositivo/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sair', exact: true })).toBeEnabled()
+  expect(logoutCalls).toBe(0)
   await expect(page).toHaveURL(/\/home$/)
   expect(await page.evaluate(key => localStorage.getItem(key), fixture.pending)).toBe('[{"id":"synthetic-pending"}]')
   // Explicit synthetic fixture reconciliation only; never auto-discard real data.
@@ -429,9 +431,9 @@ test('account logout preserves foreign queues and recovery records, blocks other
   const remaining = await page.evaluate(({ own, other, recovery }) => ({
     own: own.map(key => localStorage.getItem(key)),
     other: other.map(key => localStorage.getItem(key)),
-    recovery: localStorage.getItem(recovery),
+    recovery: recovery.map(key => localStorage.getItem(key)),
   }), fixture)
   expect(remaining.own).toEqual(fixture.own.map(() => null))
   expect(remaining.other).toEqual(['synthetic', 'synthetic', '[{"foreign":true}]'])
-  expect(remaining.recovery).toBe('synthetic')
+  expect(remaining.recovery).toEqual(['synthetic', 'synthetic', 'synthetic'])
 })
