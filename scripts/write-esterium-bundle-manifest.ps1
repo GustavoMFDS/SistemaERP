@@ -29,9 +29,14 @@ $requiredTools = @(
     'tools/check-esterium-backup-integrity.ps1',
     'tools/run-esterium-scheduled-backup.ps1',
     'tools/register-esterium-backup-task.ps1',
+    'tools/check-esterium-lan-rotation-baseline.ps1',
+    'tools/rotate-esterium-lan-https.ps1',
+    'tools/plan-esterium-backup-config.ps1',
+    'tools/provision-esterium-backup-config.ps1',
     'tools/check-esterium-windows-host.ps1',
     'tools/unregister-esterium-windows-service.ps1',
     'tools/check-esterium-local-dependencies.ps1',
+    'tools/check-esterium-installed-dependencies.ps1',
     'tools/check-esterium-lan-terminal.ps1',
     'tools/plan-esterium-windows-upgrade.ps1',
     'tools/plan-esterium-local-setup.ps1',
@@ -52,15 +57,29 @@ $requiredTools = @(
     'tools/bootstrap-esterium-local-schema.ps1',
     'tools/stage-esterium-approved-windows-release.ps1',
     'tools/probe-esterium-local-first-run.ps1',
+    'tools/activate-esterium-local-first-install.ps1',
+    'tools/repair-esterium-local-install.ps1',
+    'tools/uninstall-esterium-local-app.ps1',
     'tools/finish-esterium-local-first-install.ps1',
     'tools/install-esterium-local-complete.ps1',
     'tools/apply-esterium-initial-schema.ps1',
+    'tools/bootstrap-esterium-first-admin.ps1',
+    'tools/stage-esterium-postgres-backup-role.sql',
+    'tools/seed.prod.sql',
+    'tools/esterium-bootstrap-admin.exe',
     'tools/esterium-migrate.exe',
     'tools/esterium-pg-tls-certgen.exe',
+    'tools/esterium-lan-tls-preflight.exe',
+    'tools/esterium-provision-homologation.exe',
+    'tools/provision-esterium-homologation-fixture.ps1',
     'README_LOCAL.md'
 )
 # A rollback helper is optional so older approved bundles remain verifiable.
-$optionalTools = @('tools/restore-esterium-app-version.ps1', 'tools/check-esterium-restore-archive.ps1')
+$optionalTools = @(
+    'tools/restore-esterium-app-version.ps1',
+    'tools/check-esterium-restore-archive.ps1',
+    'tools/provision-esterium-startup-event-source.ps1'
+)
 $items = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force)
 $records = @()
 foreach ($file in $items) {
@@ -72,10 +91,15 @@ foreach ($file in $items) {
         $relative -notmatch '^migrations/[0-9]{4}_[a-z0-9_]+\.(up|down)\.sql$') {
         throw "Unexpected migration file: $relative"
     }
+    $insideDotnetRuntime = $relative.StartsWith('tools/dotnet/',[StringComparison]::Ordinal)
+    if ($insideDotnetRuntime -and $relative -notmatch '^tools/dotnet/(dotnet\.exe|LICENSE\.txt|ThirdPartyNotices\.txt|host/fxr/10\.0\.14/(\.version|[^/]+\.(dll|json|exe|pdb))|shared/Microsoft\.NETCore\.App/10\.0\.14/(\.version|[^/]+\.(dll|json|exe|xml|pdb|dat)))$') {
+        throw "Unexpected embedded .NET runtime path: $relative"
+    }
     if ($relative -ne 'esterium-server.exe' -and -not $relative.StartsWith('web/', [StringComparison]::Ordinal) -and
         -not $relative.StartsWith('migrations/', [StringComparison]::Ordinal) -and
         -not ($requiredTools -contains $relative) -and
-        -not ($optionalTools -contains $relative)) {
+        -not ($optionalTools -contains $relative) -and
+        -not $insideDotnetRuntime) {
         throw "Unexpected bundle file: $relative"
     }
     # Even web/ is an allowed output subtree: never publish private keys,
@@ -107,6 +131,21 @@ if (-not ($records | Where-Object { $_.path -eq 'esterium-server.exe' }) -or
 foreach ($needed in $requiredTools) {
     if (-not ($records | Where-Object { $_.path -eq $needed })) {
         throw "Incomplete local tools bundle: $needed"
+    }
+}
+$dotnetRequiredFiles = @(
+    'tools/dotnet/dotnet.exe',
+    'tools/dotnet/LICENSE.txt',
+    'tools/dotnet/ThirdPartyNotices.txt',
+    'tools/dotnet/host/fxr/10.0.14/hostfxr.dll',
+    'tools/dotnet/shared/Microsoft.NETCore.App/10.0.14/System.Private.CoreLib.dll'
+)
+$dotnetRoot = Join-Path $root 'tools\dotnet'
+if (Test-Path -LiteralPath $dotnetRoot -PathType Container) {
+    foreach ($needed in $dotnetRequiredFiles) {
+        if (-not ($records | Where-Object { $_.path -eq $needed })) {
+            throw "Embedded .NET runtime file is missing: $needed"
+        }
     }
 }
 $migrationFiles = @($records | Where-Object { $_.path -match '^migrations/[0-9]{4}_[a-z0-9_]+\.(up|down)\.sql$' })

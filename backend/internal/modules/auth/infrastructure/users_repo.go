@@ -24,6 +24,9 @@ func (r *UsersRepo) GetByEmail(ctx context.Context, email string) (authdomain.Us
 	var u authdomain.User
 	err := r.db.QueryRow(ctx, `SELECT id::text, COALESCE(email::text,''), name, password_hash, active, auth_version FROM users WHERE email=$1 OR username=$1`, email).
 		Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Active, &u.AuthVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return authdomain.User{}, common.ErrNotFound
+	}
 	return u, err
 }
 
@@ -31,6 +34,9 @@ func (r *UsersRepo) GetByID(ctx context.Context, id string) (authdomain.User, er
 	var u authdomain.User
 	err := r.db.QueryRow(ctx, `SELECT id::text, COALESCE(email::text,''), name, password_hash, active, auth_version FROM users WHERE id=$1`, id).
 		Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Active, &u.AuthVersion)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return authdomain.User{}, common.ErrNotFound
+	}
 	return u, err
 }
 
@@ -87,6 +93,38 @@ func (r *UsersRepo) fallbackCompanyTenantID(ctx context.Context) (string, error)
 	return tenantID, err
 }
 
+// ListActiveTenants never uses the legacy first-company fallback.
+func (r *UsersRepo) ListActiveTenants(ctx context.Context, userID string) ([]authdomain.TenantMembership, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT c.id::text, c.legal_name, COALESCE(c.cnpj::text, '')
+		FROM user_tenants ut
+		JOIN companies c ON c.id=ut.tenant_id
+		JOIN users u ON u.id=ut.user_id
+		WHERE ut.user_id=$1 AND ut.active AND u.active
+		ORDER BY c.legal_name, c.id
+		LIMIT 201
+	`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]authdomain.TenantMembership, 0)
+	for rows.Next() {
+		var item authdomain.TenantMembership
+		if err := rows.Scan(&item.ID, &item.LegalName, &item.CNPJ); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(items) > 200 {
+		return nil, errors.New("active tenant listing exceeds supported limit")
+	}
+	return items, nil
+}
+
 func (r *UsersRepo) UserHasTenant(ctx context.Context, userID string, tenantID string) (bool, error) {
 	var hasRequestedTenant bool
 	var hasAnyTenant bool
@@ -118,6 +156,21 @@ func (r *UsersRepo) UserHasTenant(ctx context.Context, userID string, tenantID s
 		return fallbackID == tenantID, nil
 	}
 	return false, err
+}
+
+// UserHasExplicitActiveTenant is authorization for an explicit company
+// transition. It never applies the legacy single-company fallback.
+func (r *UsersRepo) UserHasExplicitActiveTenant(ctx context.Context, userID string, tenantID string) (bool, error) {
+	var active bool
+	err := r.db.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM user_tenants ut
+			JOIN users u ON u.id=ut.user_id
+			WHERE ut.user_id=$1 AND ut.tenant_id=$2 AND ut.active=true AND u.active=true
+		)
+	`, userID, tenantID).Scan(&active)
+	return active, err
 }
 
 func (r *UsersRepo) ListUserRoles(ctx context.Context, userID string, tenantID string) ([]string, error) {

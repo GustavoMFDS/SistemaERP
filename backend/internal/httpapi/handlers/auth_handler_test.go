@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/example/sistemaemgo/internal/config"
+	"github.com/example/sistemaemgo/internal/httpapi/middleware"
 	authapp "github.com/example/sistemaemgo/internal/modules/auth/application"
 	authdomain "github.com/example/sistemaemgo/internal/modules/auth/domain"
 	"golang.org/x/crypto/bcrypt"
@@ -75,7 +76,7 @@ func TestRefreshFailureExpiresInvalidCookie(t *testing.T) {
 		RefreshTokenTTL: 24 * time.Hour,
 	}
 	users := &logoutUsersRepo{}
-	svc := authapp.NewAuthService(cfg, users, &logoutRefreshStore{tokens: map[string]string{}}, slog.Default())
+	svc := authapp.NewAuthService(cfg, users, &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}, slog.Default())
 	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
@@ -97,6 +98,133 @@ func TestRefreshFailureExpiresInvalidCookie(t *testing.T) {
 	}
 }
 
+func TestRefreshIdentityOutagePreservesRefreshCookie(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &logoutUsersRepo{user: authdomain.User{ID: "11111111-1111-1111-1111-111111111111", Email: "admin@example.com", PasswordHash: string(hash), Active: true}}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
+	cfg := config.Config{Env: "test", JWTSecret: "this-is-a-long-test-secret-for-handler-tests", JWTIssuer: "sistemaemgo-test", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 24 * time.Hour}
+	svc := authapp.NewAuthService(cfg, users, store, slog.Default())
+	login, _, err := svc.Login(context.Background(), users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	users.getByIDErr = errors.New("database unavailable")
+	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", nil)
+	req.AddCookie(&http.Cookie{Name: refreshCookieName(cfg), Value: login.RefreshToken})
+	rec := httptest.NewRecorder()
+	h.Refresh(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("identity outage refresh status=%d, want 503 body=%s", rec.Code, rec.Body.String())
+	}
+	if len(rec.Header().Values("Set-Cookie")) != 0 {
+		t.Fatalf("identity outage must preserve cookie: %q", rec.Header().Values("Set-Cookie"))
+	}
+}
+
+func TestSwitchTenantRotatesRefreshCookieAndKeepsRefreshTokenPrivate(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &logoutUsersRepo{user: authdomain.User{ID: "11111111-1111-1111-1111-111111111111", Email: "admin@example.com", PasswordHash: string(hash), Active: true}}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
+	cfg := config.Config{Env: "test", JWTSecret: "this-is-a-long-test-secret-for-handler-tests", JWTIssuer: "sistemaemgo-test", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 24 * time.Hour}
+	svc := authapp.NewAuthService(cfg, users, store, slog.Default())
+	login, _, err := svc.Login(context.Background(), users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
+	wrapped := middleware.AuthJWT(cfg, svc, slog.Default())(http.HandlerFunc(h.SwitchTenant))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/switch-tenant", strings.NewReader(`{"target_tenant_id":"tenant-2"}`))
+	req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+	req.AddCookie(&http.Cookie{Name: refreshCookieName(cfg), Value: login.RefreshToken})
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switch status=%d, want 200 body=%s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["tenant_id"] != "tenant-2" || body["access_token"] == "" {
+		t.Fatalf("switch response omitted the new scope: %+v", body)
+	}
+	if strings.Contains(rec.Body.String(), login.RefreshToken) || body["refresh_token"] != nil {
+		t.Fatal("switch response exposed refresh credential")
+	}
+	cookies := rec.Header().Values("Set-Cookie")
+	if len(cookies) != 1 || !strings.Contains(cookies[0], refreshCookieName(cfg)+"=") || strings.Contains(cookies[0], "Max-Age=0") {
+		t.Fatalf("switch did not rotate the HttpOnly cookie: %q", cookies)
+	}
+}
+
+func TestSwitchTenantConflictDoesNotOverwriteRefreshCookie(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &logoutUsersRepo{user: authdomain.User{ID: "11111111-1111-1111-1111-111111111111", Email: "admin@example.com", PasswordHash: string(hash), Active: true}}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
+	cfg := config.Config{Env: "test", JWTSecret: "this-is-a-long-test-secret-for-handler-tests", JWTIssuer: "sistemaemgo-test", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 24 * time.Hour}
+	svc := authapp.NewAuthService(cfg, users, store, slog.Default())
+	first, _, err := svc.Login(context.Background(), users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := svc.Login(context.Background(), users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
+	wrapped := middleware.AuthJWT(cfg, svc, slog.Default())(http.HandlerFunc(h.SwitchTenant))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/switch-tenant", strings.NewReader(`{"target_tenant_id":"tenant-2"}`))
+	req.Header.Set("Authorization", "Bearer "+first.AccessToken)
+	req.AddCookie(&http.Cookie{Name: refreshCookieName(cfg), Value: second.RefreshToken})
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("mismatched family status=%d, want 409 body=%s", rec.Code, rec.Body.String())
+	}
+	if len(rec.Header().Values("Set-Cookie")) != 0 {
+		t.Fatalf("conflict must not overwrite the refresh cookie: %q", rec.Header().Values("Set-Cookie"))
+	}
+}
+
+func TestSwitchTenantStoreUnavailablePreservesRefreshCookie(t *testing.T) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &logoutUsersRepo{user: authdomain.User{ID: "11111111-1111-1111-1111-111111111111", Email: "admin@example.com", PasswordHash: string(hash), Active: true}}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
+	cfg := config.Config{Env: "test", JWTSecret: "this-is-a-long-test-secret-for-handler-tests", JWTIssuer: "sistemaemgo-test", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 24 * time.Hour}
+	svc := authapp.NewAuthService(cfg, users, store, slog.Default())
+	login, _, err := svc.Login(context.Background(), users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.transitionErr = errors.New("redis unavailable")
+	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
+	wrapped := middleware.AuthJWT(cfg, svc, slog.Default())(http.HandlerFunc(h.SwitchTenant))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/switch-tenant", strings.NewReader(`{"target_tenant_id":"tenant-2"}`))
+	req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+	req.AddCookie(&http.Cookie{Name: refreshCookieName(cfg), Value: login.RefreshToken})
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("store outage status=%d, want 503 body=%s", rec.Code, rec.Body.String())
+	}
+	if len(rec.Header().Values("Set-Cookie")) != 0 {
+		t.Fatalf("store outage must preserve the cookie: %q", rec.Header().Values("Set-Cookie"))
+	}
+}
+
 func TestLogoutRequiresSuccessfulRefreshRevocation(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
 	if err != nil {
@@ -111,7 +239,7 @@ func TestLogoutRequiresSuccessfulRefreshRevocation(t *testing.T) {
 			Active:       true,
 		},
 	}
-	store := &logoutRefreshStore{tokens: map[string]string{}}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
 	cfg := config.Config{
 		Env:             "test",
 		JWTSecret:       "this-is-a-long-test-secret-for-handler-tests",
@@ -172,20 +300,31 @@ func TestLogoutRequiresSuccessfulRefreshRevocation(t *testing.T) {
 }
 
 type logoutUsersRepo struct {
-	user authdomain.User
+	user       authdomain.User
+	getByIDErr error
 }
 
 func (f *logoutUsersRepo) GetByEmail(context.Context, string) (authdomain.User, error) {
 	return f.user, nil
 }
 func (f *logoutUsersRepo) GetByID(context.Context, string) (authdomain.User, error) {
+	if f.getByIDErr != nil {
+		return authdomain.User{}, f.getByIDErr
+	}
 	return f.user, nil
 }
 func (f *logoutUsersRepo) UpdateLastLogin(context.Context, string) error { return nil }
 func (f *logoutUsersRepo) GetDefaultTenantID(context.Context, string) (string, error) {
 	return "22222222-2222-2222-2222-222222222222", nil
 }
+func (f *logoutUsersRepo) ListActiveTenants(context.Context, string) ([]authdomain.TenantMembership, error) {
+	return []authdomain.TenantMembership{}, nil
+}
+
 func (f *logoutUsersRepo) UserHasTenant(context.Context, string, string) (bool, error) {
+	return true, nil
+}
+func (f *logoutUsersRepo) UserHasExplicitActiveTenant(context.Context, string, string) (bool, error) {
 	return true, nil
 }
 func (f *logoutUsersRepo) ListUserRoles(context.Context, string, string) ([]string, error) {
@@ -196,25 +335,82 @@ func (f *logoutUsersRepo) ListUserPermissions(context.Context, string, string) (
 }
 
 type logoutRefreshStore struct {
-	tokens    map[string]string
-	revokeErr error
+	tokens        map[string]authapp.SessionState
+	revokeErr     error
+	transitionErr error
 }
 
-func (f *logoutRefreshStore) Save(_ context.Context, tokenID, userID string, _ int64) error {
-	f.tokens[tokenID] = userID
-	return nil
-}
-func (f *logoutRefreshStore) Consume(_ context.Context, tokenID, userID string) (bool, error) {
-	if f.tokens[tokenID] != userID {
+func (f *logoutRefreshStore) Create(_ context.Context, state authapp.SessionState, _ time.Duration) (bool, error) {
+	if _, ok := f.tokens[state.FamilyID]; ok {
 		return false, nil
 	}
-	delete(f.tokens, tokenID)
+	f.tokens[state.FamilyID] = state
 	return true, nil
 }
-func (f *logoutRefreshStore) Revoke(_ context.Context, tokenID string) error {
-	if f.revokeErr != nil {
-		return f.revokeErr
+func (f *logoutRefreshStore) Active(_ context.Context, scope authapp.SessionScope) (bool, error) {
+	state, ok := f.tokens[scope.FamilyID]
+	return ok && state.SessionScope == scope, nil
+}
+func (f *logoutRefreshStore) Transition(_ context.Context, old, next authapp.SessionState, _ time.Duration) (bool, error) {
+	if f.transitionErr != nil {
+		return false, f.transitionErr
 	}
-	delete(f.tokens, tokenID)
-	return nil
+	if current, ok := f.tokens[old.FamilyID]; !ok || current != old {
+		return false, nil
+	}
+	f.tokens[old.FamilyID] = next
+	return true, nil
+}
+func (f *logoutRefreshStore) Revoke(_ context.Context, state authapp.SessionState) (bool, error) {
+	if f.revokeErr != nil {
+		return false, f.revokeErr
+	}
+	if current, ok := f.tokens[state.FamilyID]; !ok || current != state {
+		return false, nil
+	}
+	delete(f.tokens, state.FamilyID)
+	return true, nil
+}
+
+func TestStaleSessionResponsesDoNotOverwriteCookie(t *testing.T) {
+	ctx := context.Background()
+	hash, err := bcrypt.GenerateFromPassword([]byte("strong-password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := &logoutUsersRepo{user: authdomain.User{ID: "11111111-1111-1111-1111-111111111111", Email: "admin@example.com", PasswordHash: string(hash), Active: true}}
+	cfg := config.Config{Env: "test", JWTSecret: "this-is-a-long-test-secret-for-handler-tests", JWTIssuer: "sistemaemgo-test", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 24 * time.Hour}
+	store := &logoutRefreshStore{tokens: map[string]authapp.SessionState{}}
+	svc := authapp.NewAuthService(cfg, users, store, slog.Default())
+	login, _, err := svc.Login(ctx, users.user.Email, "strong-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, _, _, err := svc.RefreshWithSubject(ctx, login.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewAuthHandler(cfg, svc, nil, nil, slog.Default())
+	for _, tc := range []struct {
+		path    string
+		handler http.HandlerFunc
+		status  int
+	}{
+		{"/api/v1/auth/refresh", h.Refresh, http.StatusConflict},
+		{"/api/v1/auth/logout", h.Logout, http.StatusConflict},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		req.AddCookie(&http.Cookie{Name: refreshCookieName(cfg), Value: login.RefreshToken})
+		rec := httptest.NewRecorder()
+		tc.handler(rec, req)
+		if rec.Code != tc.status {
+			t.Fatalf("%s: status=%d want=%d", tc.path, rec.Code, tc.status)
+		}
+		if len(rec.Header().Values("Set-Cookie")) != 0 {
+			t.Fatalf("%s: stale response overwrote cookie", tc.path)
+		}
+	}
+	if _, _, _, err := svc.RefreshWithSubject(ctx, next.RefreshToken); err != nil {
+		t.Fatalf("new refresh lost: %v", err)
+	}
 }

@@ -36,12 +36,11 @@ func (h *PrivacyHandler) CreateRequest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
-	id, err := h.svc.CreateRequest(r.Context(), au.TenantID, au.UserID, middleware.GetRequestID(r.Context()), req)
+	id, err := h.svc.CreateRequest(r.Context(), au.TenantID, au.UserID, middleware.GetRequestID(r.Context()), req, privacyMutationContext(r, au.UserID))
 	if err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.request.create", "data_subject_request", id, "success", nil)
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
@@ -87,11 +86,10 @@ func (h *PrivacyHandler) UpdateRequestStatus(w http.ResponseWriter, r *http.Requ
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
-	if err := h.svc.UpdateRequestStatus(r.Context(), au.TenantID, id, req); err != nil {
+	if err := h.svc.UpdateRequestStatus(r.Context(), au.TenantID, id, req, privacyMutationContext(r, au.UserID)); err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.request.update", "data_subject_request", id, "success", map[string]any{"status": req.Status})
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "updated"})
 }
 
@@ -102,24 +100,23 @@ func (h *PrivacyHandler) ExportSubject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	data, err := h.svc.ExportSubjectData(r.Context(), au.TenantID, id)
+	data, err := h.svc.ExportSubjectData(r.Context(), au.TenantID, id, privacyMutationContext(r, au.UserID))
 	if err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.subject.export", "data_subject_request", id, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"request_id": id, "data": data})
 }
 
 func (h *PrivacyHandler) AnonymizeSubject(w http.ResponseWriter, r *http.Request) {
-	h.subjectAction(w, r, "privacy.subject.anonymize", func(tenantID, requestID string) error {
-		return h.svc.AnonymizeSubject(r.Context(), tenantID, requestID)
+	h.subjectAction(w, r, func(tenantID, requestID string, event audit.Event) error {
+		return h.svc.AnonymizeSubject(r.Context(), tenantID, requestID, event)
 	})
 }
 
 func (h *PrivacyHandler) BlockSubject(w http.ResponseWriter, r *http.Request) {
-	h.subjectAction(w, r, "privacy.subject.block", func(tenantID, requestID string) error {
-		return h.svc.BlockSubject(r.Context(), tenantID, requestID)
+	h.subjectAction(w, r, func(tenantID, requestID string, event audit.Event) error {
+		return h.svc.BlockSubject(r.Context(), tenantID, requestID, event)
 	})
 }
 
@@ -134,12 +131,11 @@ func (h *PrivacyHandler) RecordConsent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
-	id, err := h.svc.RecordConsent(r.Context(), au.TenantID, middleware.GetRequestID(r.Context()), req)
+	id, err := h.svc.RecordConsent(r.Context(), au.TenantID, middleware.GetRequestID(r.Context()), req, privacyMutationContext(r, au.UserID))
 	if err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.consent.create", "consent_record", id, "success", map[string]any{"purpose": req.Purpose})
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
 }
 
@@ -166,52 +162,43 @@ func (h *PrivacyHandler) RevokeConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if err := h.svc.RevokeConsent(r.Context(), au.TenantID, id); err != nil {
+	if err := h.svc.RevokeConsent(r.Context(), au.TenantID, id, privacyMutationContext(r, au.UserID)); err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, "privacy.consent.revoke", "consent_record", id, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "revoked"})
 }
 
-func (h *PrivacyHandler) subjectAction(w http.ResponseWriter, r *http.Request, action string, fn func(tenantID, requestID string) error) {
+func privacyMutationContext(r *http.Request, actorID string) audit.Event {
+	requestID, ip, userAgent := audit.RequestContext(r)
+	return audit.Event{ActorUserID: actorID, RequestID: requestID, IP: ip, UserAgent: userAgent}
+}
+
+func (h *PrivacyHandler) subjectAction(w http.ResponseWriter, r *http.Request, fn func(tenantID, requestID string, event audit.Event) error) {
 	au, ok := middleware.GetAuthUser(r.Context())
 	if !ok {
 		writeError(w, r, http.StatusUnauthorized, "authentication_error", "nao autenticado", nil)
 		return
 	}
 	id := chi.URLParam(r, "id")
-	if err := fn(au.TenantID, id); err != nil {
+	if err := fn(au.TenantID, id, privacyMutationContext(r, au.UserID)); err != nil {
 		writePrivacyError(w, r, err)
 		return
 	}
-	h.record(r, au.TenantID, au.UserID, action, "data_subject_request", id, "success", nil)
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": "processed"})
-}
-
-func (h *PrivacyHandler) record(r *http.Request, tenantID, actorID, action, resourceType, resourceID, outcome string, metadata map[string]any) {
-	requestID, ip, userAgent := audit.RequestContext(r)
-	h.audit.Record(r.Context(), audit.Event{
-		TenantID:     tenantID,
-		ActorUserID:  actorID,
-		Action:       action,
-		ResourceType: resourceType,
-		ResourceID:   resourceID,
-		Outcome:      outcome,
-		Metadata:     metadata,
-		RequestID:    requestID,
-		IP:           ip,
-		UserAgent:    userAgent,
-	})
 }
 
 func writePrivacyError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case errors.Is(err, privacyapp.ErrExportLimit):
+		writeError(w, r, http.StatusUnprocessableEntity, "export_limit", "exportacao excede o limite de 200 registros por secao; solicite um procedimento de exportacao completo", nil)
 	case errors.Is(err, common.ErrValidation):
 		writeError(w, r, http.StatusUnprocessableEntity, "validation_error", "dados invalidos", nil)
+	case errors.Is(err, common.ErrForbidden):
+		writeError(w, r, http.StatusForbidden, "forbidden", "acao administrativa exige procedimento controlado", nil)
 	case errors.Is(err, common.ErrConflict):
-		writeError(w, r, http.StatusConflict, "conflict", "transicao de status invalida", nil)
-	case errors.Is(err, pgx.ErrNoRows):
+		writeError(w, r, http.StatusConflict, "conflict", "operacao incompativel com o estado ou vinculos do titular", nil)
+	case errors.Is(err, pgx.ErrNoRows), errors.Is(err, common.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", "recurso nao encontrado", nil)
 	default:
 		writeError(w, r, http.StatusBadRequest, "validation_error", "nao foi possivel processar a solicitacao", nil)

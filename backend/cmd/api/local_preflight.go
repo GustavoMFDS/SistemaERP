@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -31,6 +32,13 @@ func parseStartupMode(args []string) (startupMode, error) {
 		}
 	}
 	return startupServe, errors.New("only --check-config or --check-dependencies is supported")
+}
+
+// logDependencyCheckFailure deliberately drops underlying driver errors, which
+// can include connection details. The operator receives only the stable exit
+// code and can consult separately protected Windows service diagnostics.
+func logDependencyCheckFailure(logger *slog.Logger, _ error) {
+	logger.Error("local dependency check failed; diagnostic details suppressed")
 }
 
 // Validate a local UI bundle before opening the database or any listener.

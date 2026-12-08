@@ -18,6 +18,9 @@
 - Cancelamento exige permissão e justificativa.
 - Suporta múltiplos pagamentos por venda (pix+dinheiro etc.).
 - Operador deve ter uma sessão de caixa aberta para vender.
+- O caixa principal é compartilhado no âmbito do CNPJ, sujeito às permissões de cada operador. O usuário que abriu a sessão permanece registrado para auditoria.
+- Sair da conta revoga a sessão de autenticação, mas não encerra nem reconcilia automaticamente o caixa. O encerramento exige a operação explícita e a permissão de fechamento.
+- A interface bloqueia a saída normal enquanto houver vendas locais não resolvidas ou registros legados pendentes no dispositivo; não descarta esses registros automaticamente. Ao retornar ao PDV, a sessão aberta é recuperada do servidor.
 
 ## Fiscal — preparação NFC-e modelo 65
 - Em staging/produção, `FISCAL_PROVIDER=disabled` permanece obrigatório enquanto não houver provider SEFAZ-ready homologado.

@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { APP_BRAND_NAME } from '../lib/brand'
+import { saleLineCents, saleTotalCents, quantityMilli } from '../lib/saleAmounts'
+import { buildNonFiscalReceiptHtml, type NonFiscalReceiptLine } from '../lib/nonFiscalReceipt'
 import type { FormEvent } from 'react'
 import { APIError, apiDownload, apiJson, apiOpenPrintable, errorMessage } from '../lib/api'
 import { useProductThumbnails } from '../lib/productThumbnails'
@@ -13,6 +16,7 @@ import {
   getQueueSummary,
   getQueueSummaryForCashSession,
   markQueueItemAttention,
+  isPriceChanged,
   rebindQueueItemToCashSession,
   retryQueueItem,
   type QueuedRequest,
@@ -88,6 +92,13 @@ type SaleItem = {
 }
 
 type SalePayment = { method: string; amount: number; cash_received?: number }
+
+type CompletedSaleDialog = {
+  id: string
+  total: number
+  items: NonFiscalReceiptLine[]
+  paymentMethods: string[]
+}
 
 type SaleFiscalStatus = {
   sale_id: string
@@ -191,6 +202,10 @@ export default function PDVPage() {
   const [legacyQueueCount, setLegacyQueueCount] = useState<number>(getLegacyQueueCount())
 
   const [cashSessionId, setCashSessionIdState] = useState(getCashSessionId())
+  const [cashRecovery, setCashRecovery] = useState<'checking' | 'ready' | 'unavailable'>(navigator.onLine ? 'checking' : 'unavailable')
+  const [cashMutating, setCashMutating] = useState(false)
+  const cashRecoveryInFlight = useRef<Promise<boolean> | null>(null)
+  const cashMutationInFlight = useRef(false)
   const [openingAmount, setOpeningAmount] = useState<number>(0)
   const [closingAmount, setClosingAmount] = useState<number>(0)
   const [closingByMethod, setClosingByMethod] = useState<Record<string, number>>({
@@ -220,7 +235,7 @@ export default function PDVPage() {
   const [confirmedPaymentFingerprint, setConfirmedPaymentFingerprint] = useState('')
   const [saleId, setSaleId] = useState('')
   const [saleTotal, setSaleTotal] = useState<number>(0)
-  const [completedSaleDialog, setCompletedSaleDialog] = useState<{ id: string; total: number } | null>(null)
+  const [completedSaleDialog, setCompletedSaleDialog] = useState<CompletedSaleDialog | null>(null)
   const completedSaleButtonRef = useRef<HTMLButtonElement>(null)
   const [fiscalStatus, setFiscalStatus] = useState<SaleFiscalStatus | null>(null)
   const [fiscalStatusError, setFiscalStatusError] = useState('')
@@ -317,12 +332,10 @@ export default function PDVPage() {
     return () => { cancelled = true }
   }, [itemProductId, online])
 
-  const computedTotal = useMemo(() => {
-    let t = 0
-    for (const it of items) t += it.unit_price * it.qty - it.discount_value
-    t -= canDiscount ? saleDiscount : 0
-    return Math.max(0, Math.round(t * 100) / 100)
-  }, [items, saleDiscount, canDiscount])
+  const calculatedCents = useMemo(() =>
+    saleTotalCents(items, canDiscount ? saleDiscount : 0),
+  [items, saleDiscount, canDiscount])
+  const computedTotal = (calculatedCents ?? 0) / 100
 
   function refreshPending() {
     const summary = getQueueSummary()
@@ -351,7 +364,7 @@ export default function PDVPage() {
     setLoading(true)
     try {
       const data = await apiJson<ProductsListResponse>('/api/v1/products?limit=200&offset=0')
-      const active = data.items.filter((p) => p.active)
+      const active = (data.items ?? []).filter((p) => p.active)
       setProducts(active)
       const cacheKey = scopedStorageKey(PRODUCTS_CACHE_NAMESPACE)
       if (cacheKey) {
@@ -407,9 +420,7 @@ export default function PDVPage() {
 
   useEffect(() => {
     void loadProducts()
-    void reconcileCurrentCashSession().catch(() => {
-      // Keep the local session hint on transient connectivity failures.
-    })
+    if (navigator.onLine) void refreshCashSession()
     apiJson<MeResponse>('/api/v1/auth/me')
       .then((me) => {
         const allowed = Boolean(me.permissions?.includes('sale:discount'))
@@ -425,6 +436,7 @@ export default function PDVPage() {
   useEffect(() => {
     function onOnline() {
       setOnline(true)
+      void refreshCashSession()
       void syncPending()
     }
     function onOffline() {
@@ -446,24 +458,51 @@ export default function PDVPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  async function reconcileCurrentCashSession(): Promise<boolean> {
-    try {
-      const current = await apiJson<CurrentCashSessionResponse>('/api/v1/cash/sessions/current')
-      setCashSessionId(current.id)
-      setCashSessionIdState(current.id)
-      return true
-    } catch (e: unknown) {
-      if (e instanceof APIError && e.status === 404) {
-        clearCashSessionId()
-        setCashSessionIdState('')
-        return false
+  function reconcileCurrentCashSession(): Promise<boolean> {
+    if (cashRecoveryInFlight.current) return cashRecoveryInFlight.current
+    const scope = getSessionScope()
+    setCashRecovery('checking')
+    const pending = (async () => {
+      try {
+        const current = await apiJson<CurrentCashSessionResponse>('/api/v1/cash/sessions/current')
+        if (!scope || getSessionScope() !== scope) throw new Error('Sessão de autenticação mudou.')
+        if (!current.id || current.status !== 'open') throw new Error('Resposta de caixa inválida.')
+        setCashSessionId(current.id)
+        setCashSessionIdState(current.id)
+        setCashRecovery('ready')
+        return true
+      } catch (e: unknown) {
+        if (scope && getSessionScope() === scope && e instanceof APIError && e.status === 404) {
+          clearCashSessionId()
+          setCashSessionIdState('')
+          setCashRecovery('ready')
+          return false
+        }
+        setCashRecovery('unavailable')
+        throw e
+      } finally {
+        cashRecoveryInFlight.current = null
       }
-      throw e
+    })()
+    cashRecoveryInFlight.current = pending
+    return pending
+  }
+
+  async function refreshCashSession() {
+    if (cashMutationInFlight.current || !navigator.onLine) return
+    try {
+      await reconcileCurrentCashSession()
+    } catch {
+      // Retain the scoped hint for offline continuity. An unknown server state
+      // never authorizes opening a new cash session.
     }
   }
 
   async function openCash(e: FormEvent) {
     e.preventDefault()
+    if (!navigator.onLine || cashRecovery !== 'ready' || cashRecoveryInFlight.current || cashMutationInFlight.current || cashSessionId) return
+    cashMutationInFlight.current = true
+    setCashMutating(true)
     setError('')
     try {
       const res = await apiJson<CashOpenResponse>('/api/v1/cash/sessions/open', {
@@ -485,11 +524,16 @@ export default function PDVPage() {
         }
       }
       setError(errorMessage(e))
+      // An ambiguous open result must be reconciled before another attempt.
+      await reconcileCurrentCashSession().catch(() => {})
+    } finally {
+      cashMutationInFlight.current = false
+      setCashMutating(false)
     }
   }
 
   async function recordCashMovement(movementType: 'supply' | 'withdrawal') {
-    if (!cashSessionId || movementAmount <= 0) return
+    if (!cashSessionId || movementAmount <= 0 || cashRecoveryInFlight.current || cashMutationInFlight.current) return
     setError('')
 
     const amount = Number(movementAmount) || 0
@@ -540,7 +584,7 @@ export default function PDVPage() {
   }
 
   async function closeCash() {
-    if (!cashSessionId) return
+    if (!cashSessionId || cashRecoveryInFlight.current || cashMutationInFlight.current) return
     setError('')
 
     const legacyPending = getLegacyQueueCount()
@@ -570,6 +614,12 @@ export default function PDVPage() {
       return
     }
 
+    if (!navigator.onLine) {
+      setError('Não é possível fechar o caixa sem conexão com o servidor.')
+      return
+    }
+    cashMutationInFlight.current = true
+    setCashMutating(true)
     try {
       const result = await apiJson<CashCloseResponse>(
         `/api/v1/cash/sessions/${cashSessionId}/close`,
@@ -608,19 +658,27 @@ export default function PDVPage() {
         }
       }
       setError(errorMessage(e))
+      await reconcileCurrentCashSession().catch(() => {})
+    } finally {
+      cashMutationInFlight.current = false
+      setCashMutating(false)
     }
   }
 
   async function retryAttention(id: string) {
-    if (!retryQueueItem(id)) return
+    if (!await retryQueueItem(id)) {
+      refreshPending()
+      setError('Reenvio bloqueado. Confira a venda no servidor antes de qualquer ajuste.')
+      return
+    }
     await syncPending()
   }
 
-  function discardAttention(id: string) {
+  async function discardAttention(id: string) {
     if (!window.confirm('Descartar a cópia local desta venda? Antes, confira no servidor se ela já foi registrada. A perda do registro local não pode ser desfeita.')) {
       return
     }
-    discardQueueItem(id)
+    await discardQueueItem(id)
     refreshPending()
   }
 
@@ -633,12 +691,16 @@ export default function PDVPage() {
     ) {
       return
     }
-    if (!rebindQueueItemToCashSession(id, cashSessionId)) return
+    if (!await rebindQueueItemToCashSession(id, cashSessionId)) {
+      refreshPending()
+      setError('Vinculação bloqueada. Confira a venda no servidor antes de qualquer ajuste.')
+      return
+    }
     await syncPending()
   }
 
-  function importLegacyQueue() {
-    const imported = claimLegacyQueue()
+  async function importLegacyQueue() {
+    const imported = await claimLegacyQueue()
     refreshPending()
     if (imported > 0) {
       setError(
@@ -647,9 +709,9 @@ export default function PDVPage() {
     }
   }
 
-  function removeLegacyQueue() {
+  async function removeLegacyQueue() {
     if (!window.confirm('Descartar todas as vendas pendentes da versão anterior neste dispositivo? Antes, confira no servidor se já foram registradas. Essa perda local não pode ser desfeita.')) return
-    discardLegacyQueue()
+    await discardLegacyQueue()
     refreshPending()
   }
 
@@ -659,16 +721,22 @@ export default function PDVPage() {
       setError('Informe uma quantidade maior que zero.')
       return
     }
-    const normalizedQty = Math.round(rawQty * 1000) / 1000
-    if (normalizedQty <= 0) {
+    const milli = quantityMilli(rawQty)
+    if (milli === null) {
       setError('Informe uma quantidade válida com até 3 casas decimais.')
+      return
+    }
+    const normalizedQty = milli / 1000
+    const existing = items.find((item) => item.product_id === p.id && item.discount_value === 0)
+    if (existing && quantityMilli((Math.round(existing.qty * 1000) + milli) / 1000) === null) {
+      setError('Quantidade excede o limite permitido.')
       return
     }
     setItems((prev) => {
       const idx = prev.findIndex((item) => item.product_id === p.id && item.discount_value === 0)
       if (idx >= 0) {
         return prev.map((item, i) =>
-          i === idx ? { ...item, qty: item.qty + normalizedQty } : item,
+          i === idx ? { ...item, qty: (Math.round(item.qty * 1000) + milli) / 1000 } : item,
         )
       }
       return [
@@ -724,12 +792,16 @@ export default function PDVPage() {
   }
 
   function updateItemQty(idx: number, qty: number) {
-    const normalized = Math.round(Math.max(0, Number(qty) || 0) * 1000) / 1000
-    if (normalized <= 0) {
+    if (qty === 0) {
       removeItem(idx)
       return
     }
-    setItems((prev) => prev.map((item, i) => (i === idx ? { ...item, qty: normalized } : item)))
+    const milli = quantityMilli(qty)
+    if (milli === null) {
+      setError('Informe uma quantidade válida com até 3 casas decimais.')
+      return
+    }
+    setItems((prev) => prev.map((item, i) => (i === idx ? { ...item, qty: milli / 1000 } : item)))
   }
 
   function removeItem(idx: number) {
@@ -767,7 +839,7 @@ export default function PDVPage() {
     if (navigator.onLine) {
       try {
         const data = await apiJson<ProductsListResponse>('/api/v1/products?limit=200&offset=0')
-        catalog = data.items.filter((product) => product.active)
+        catalog = (data.items ?? []).filter((product) => product.active)
         setProducts(catalog)
         const cacheKey = scopedStorageKey(PRODUCTS_CACHE_NAMESPACE)
         if (cacheKey) {
@@ -853,7 +925,7 @@ export default function PDVPage() {
   const paymentReady = payMethod === 'cash'
     ? hasEnoughCash
     : confirmedPaymentFingerprint === paymentFingerprint
-  const canFinalize = Boolean(cashSessionId && items.length > 0 && computedTotal > 0 && paymentReady)
+  const canFinalize = Boolean(cashSessionId && !cashMutating && cashRecovery !== 'checking' && items.length > 0 && computedTotal > 0 && paymentReady)
 
   async function refreshFiscalStatus(id: string) {
     if (!id || id.startsWith('offline:')) return
@@ -985,8 +1057,39 @@ export default function PDVPage() {
     }
   }
 
+  function printNonFiscalReceipt() {
+    if (!completedSaleDialog) return
+    const popup = window.open('about:blank', '_blank')
+    if (!popup) {
+      setError('O navegador bloqueou a nova aba do comprovante. Permita pop-ups e tente novamente.')
+      return
+    }
+    popup.opener = null
+    try {
+      const markup = buildNonFiscalReceiptHtml({
+        brandName: APP_BRAND_NAME,
+        saleId: completedSaleDialog.id,
+        total: completedSaleDialog.total,
+        items: completedSaleDialog.items,
+        paymentMethods: completedSaleDialog.paymentMethods,
+        paperWidthMM: printerWidthMM,
+      })
+      popup.onload = () => {
+        popup.onload = null
+        popup.focus()
+        popup.print()
+      }
+      popup.document.open()
+      popup.document.write(markup)
+      popup.document.close()
+    } catch (error: unknown) {
+      popup.close()
+      setError('Não foi possível preparar o comprovante não fiscal: ' + errorMessage(error))
+    }
+  }
+
   async function finalizeSale() {
-    if (!canFinalize || finalizeInFlight.current) return
+    if (!canFinalize || finalizeInFlight.current || cashMutationInFlight.current || cashRecoveryInFlight.current) return
 
     finalizeInFlight.current = true
     setFinalizing(true)
@@ -1008,10 +1111,11 @@ export default function PDVPage() {
       cash_session_id: cashSessionId,
       customer_id: null,
       discount_value: canDiscount ? saleDiscount : 0,
-      items: items.map(({ product_id, qty, discount_value }) => ({
+      items: items.map(({ product_id, qty, discount_value, unit_price }) => ({
         product_id,
         qty,
         discount_value,
+        expected_unit_price: unit_price,
       })),
       payments,
     }
@@ -1021,7 +1125,7 @@ export default function PDVPage() {
     try {
       // Write-ahead: persist the exact intent before the first network send.
       // If storage is unavailable, abort without creating an ambiguous sale.
-      queuedId = enqueueRequest({
+      queuedId = await enqueueRequest({
         method: 'POST',
         path: '/api/v1/sales',
         body,
@@ -1054,11 +1158,25 @@ export default function PDVPage() {
         body,
       })
 
-      discardQueueItem(queuedId)
+      await discardQueueItem(queuedId)
       refreshPending()
       setSaleId(res.id)
       setSaleTotal(res.total)
-      if (res.id) setCompletedSaleDialog({ id: res.id, total: res.total })
+      if (res.id) {
+        setCompletedSaleDialog({
+          id: res.id,
+          total: res.total,
+          items: items.map((item) => {
+            const product = productById.get(item.product_id)
+            return {
+              name: product?.name ?? 'Produto cadastrado',
+              quantity: item.qty,
+              unit: product?.unit ?? 'un',
+            }
+          }),
+          paymentMethods: payments.map((payment) => payment.method),
+        })
+      }
       fiscalSaleRef.current = res.id
       setPrintDecisionOpen(true)
       void refreshFiscalStatus(res.id)
@@ -1076,7 +1194,16 @@ export default function PDVPage() {
         ![401, 408, 425, 429].includes(e.status)
 
       if (permanent) {
-        markQueueItemAttention(queuedId, 'request_rejected', msg)
+        const drift = isPriceChanged(e)
+        await markQueueItemAttention(queuedId, drift ? 'price_changed' : 'request_rejected', msg)
+        if (drift) {
+          // The exact payment intent is preserved in the queue for review.
+          // Do not leave a ready-to-submit duplicate basket on screen.
+          setItems([])
+          setSaleDiscount(0)
+          setCashReceived('')
+          setConfirmedPaymentFingerprint('')
+        }
         refreshPending()
         setError(msg)
         return
@@ -1137,8 +1264,15 @@ export default function PDVPage() {
               Pagamento registrado. Total: <strong>R$ {completedSaleDialog.total.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>.
             </p>
             <p className="mt-2 text-xs text-slate-600">
-              A autorização da nota fiscal, quando necessária, é conferida separadamente.
+              A nota fiscal é conferida separadamente. O comprovante não fiscal não a substitui.
             </p>
+            <button
+              type="button"
+              onClick={printNonFiscalReceipt}
+              className="mt-5 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+            >
+              Imprimir comprovante não fiscal
+            </button>
             <button
               ref={completedSaleButtonRef}
               type="button"
@@ -1187,6 +1321,13 @@ export default function PDVPage() {
             {cashSessionId ? 'O caixa está aberto. Você já pode registrar vendas.' : 'Informe o valor inicial em dinheiro para começar o turno.'}
           </p>
         </div>
+        {cashRecovery === 'checking' ? <p role="status" className="mb-2 text-sm text-slate-600">Conferindo sessão de caixa…</p> : null}
+        {cashRecovery === 'unavailable' && online ? (
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <p role="alert" className="text-sm text-amber-800">Não foi possível confirmar o caixa no servidor.</p>
+            <button type="button" disabled={cashMutating} onClick={() => void refreshCashSession()} className="rounded border px-2 py-1 text-sm">Conferir caixa novamente</button>
+          </div>
+        ) : null}
         {cashSessionId ? (
           <div className="space-y-4">
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
@@ -1279,7 +1420,7 @@ export default function PDVPage() {
                 className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
               />
             </label>
-            <button type="submit" disabled={Boolean(cashSessionId)}
+            <button type="submit" disabled={Boolean(cashSessionId) || !online || cashRecovery !== 'ready' || cashMutating}
               className="rounded-lg bg-slate-900 px-6 py-3 text-sm font-semibold text-white hover:bg-slate-700 disabled:opacity-50">
               Abrir
             </button>
@@ -1463,7 +1604,7 @@ export default function PDVPage() {
                     </td>
                     <td className="px-3 py-2">{it.unit_price.toFixed(2)}</td>
                     <td className="px-3 py-2">
-                      {(it.unit_price * it.qty - it.discount_value).toFixed(2)}
+                      {saleLineCents(it) === null ? '—' : ((saleLineCents(it) ?? 0) / 100).toFixed(2)}
                     </td>
                     <td className="px-3 py-2">
                       <button
@@ -1540,7 +1681,8 @@ export default function PDVPage() {
           <div className="flex flex-col gap-5 rounded-xl bg-slate-50 p-4">
             <div className="text-sm">
               <div className="text-xs text-gray-600">Total</div>
-              <div className="text-4xl font-bold tracking-tight text-slate-900">R$ {computedTotal.toFixed(2)}</div>
+              <div className="text-4xl font-bold tracking-tight text-slate-900">R$ {calculatedCents === null ? '—' : computedTotal.toFixed(2)}</div>
+              {calculatedCents === null ? <p role="alert" className="text-sm text-red-700">Revise quantidades, preços e descontos antes de finalizar.</p> : null}
             </div>
             {canDiscount ? (
               <label className="block">
@@ -1798,14 +1940,17 @@ export default function PDVPage() {
                 <div key={item.id} className="rounded-md border p-2 text-xs">
                   <div className="font-mono">{item.id}</div>
                   <div className="mt-1 text-gray-700">
-                    Motivo: {item.attentionReason === 'expired' ? 'Prazo de sincronização excedido' : item.attentionReason === 'request_rejected' ? 'Servidor pediu revisão' : item.attentionReason === 'legacy_migration' ? 'Venda de versão anterior' : 'Conferência necessária'} •{' '}
-                    Confira o registro antes de tentar novamente.
+                    Motivo: {item.attentionReason === 'expired' ? 'Prazo de sincronização excedido' : item.attentionReason === 'request_rejected' ? 'Servidor pediu revisão' : item.attentionReason === 'legacy_migration' ? 'Venda de versão anterior' : item.attentionReason === 'retention_expired' ? 'Prazo seguro de 28 dias excedido' : item.attentionReason === 'retention_unknown' ? 'Data original não confiável' : item.attentionReason === 'price_changed' ? 'Preço do produto mudou' : 'Conferência necessária'} •{' '}
+                    {item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'
+                      ? 'Reenvio e vinculação bloqueados. Confira no servidor antes de descartar ou ajustar manualmente.'
+                      : 'Confira o registro antes de tentar novamente.'}
                   </div>
                   <div className="mt-2 flex gap-2">
                     <button
                       type="button"
                       onClick={() => void retryAttention(item.id)}
-                      className="rounded-md border px-2 py-1"
+                      disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'}
+                      className="rounded-md border px-2 py-1 disabled:opacity-50"
                     >
                       Tentar novamente
                     </button>
@@ -1813,7 +1958,8 @@ export default function PDVPage() {
                       <button
                         type="button"
                         onClick={() => void rebindAttentionToCurrentCash(item.id)}
-                        className="rounded-md border px-2 py-1"
+                        disabled={item.attentionReason === 'retention_expired' || item.attentionReason === 'retention_unknown' || item.attentionReason === 'price_changed'}
+                        className="rounded-md border px-2 py-1 disabled:opacity-50"
                       >
                         Usar caixa atual
                       </button>
@@ -1875,7 +2021,7 @@ export default function PDVPage() {
             </div>
           </div>
           <div className="mt-5 flex justify-end border-t border-slate-100 pt-5">
-            <button type="button" onClick={() => void closeCash()}
+            <button type="button" disabled={cashRecovery === 'checking' || cashMutating} onClick={() => void closeCash()}
               className="rounded-lg border border-slate-400 bg-white px-5 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-100">
               Fechar caixa
             </button>

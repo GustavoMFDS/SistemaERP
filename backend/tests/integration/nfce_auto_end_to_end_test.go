@@ -14,8 +14,6 @@ import (
 	"github.com/example/sistemaemgo/internal/config"
 	"github.com/example/sistemaemgo/internal/httpapi"
 	"github.com/example/sistemaemgo/internal/httpapi/handlers"
-	"github.com/example/sistemaemgo/internal/modules"
-	"github.com/golang-jwt/jwt/v5"
 	"os"
 	"testing"
 	"time"
@@ -234,19 +232,9 @@ func TestAutoHomologationSaleToSubmittedToAuthorizedWithFakeSEFAZ(t *testing.T) 
 		JWTSecret:      "disposable-cashier-xml-integration-secret",
 		AccessTokenTTL: time.Hour,
 	}
-	api := httpapi.NewRouter(webCfg, modules.New(webCfg, pool, nil, logger), logger)
-	tokenFor := func(tenantID string) string {
-		t.Helper()
-		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-			"iss": webCfg.JWTIssuer, "sub": actor, "tenant_id": tenantID,
-			"typ": "access", "iat": time.Now().Unix(),
-			"exp": time.Now().Add(time.Hour).Unix(),
-		}).SignedString([]byte(webCfg.JWTSecret))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return token
-	}
+	m, mint := scopedHTTPFixture(webCfg, pool, logger)
+	api := httpapi.NewRouter(webCfg, m, logger)
+	tokenFor := func(tenantID string) string { return mint(t, ctx, actor, tenantID) }
 	authToken := tokenFor(tenant)
 	getCashierXML := func(saleID, token string) *httptest.ResponseRecorder {
 		t.Helper()

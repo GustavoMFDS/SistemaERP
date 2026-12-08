@@ -489,3 +489,64 @@ func TestCashTenderValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestExpectedPriceRejectsDriftAndPreservesReplay(t *testing.T) {
+	svc, repo, stock, products := newSalesServiceFixture(platform.NewQuantityMilli(10_000))
+	ctx := context.Background()
+	expected := platform.NewMoneyCents(1000)
+	req := SaleCreateRequest{
+		CashSessionID: "cash-1",
+		Items:         []SaleItemRequest{{ProductID: "prod-1", Qty: platform.NewQuantityMilli(1000), ExpectedUnitPrice: &expected}},
+		Payments:      []SalePaymentRequest{{Method: "cash", Amount: expected}},
+	}
+	product := products.products["prod-1"]
+	product.PriceCash = platform.NewMoneyCents(1200)
+	products.products["prod-1"] = product
+	if id, _, created, err := svc.CreateAndFinalize(ctx, "tenant-1", "user-1", "drift-key", req); !errors.Is(err, common.ErrPriceChanged) || id != "" || created {
+		t.Fatalf("price drift: id=%q created=%v err=%v", id, created, err)
+	}
+	if repo.insertSaleCount != 0 || len(repo.insertedPayments) != 0 || len(repo.results) != 0 || stock.stock.Milli() != 10_000 {
+		t.Fatal("rejected price drift mutated sale, payment, idempotency or stock")
+	}
+	product.PriceCash = expected
+	products.products["prod-1"] = product
+	id, total, created, err := svc.CreateAndFinalize(ctx, "tenant-1", "user-1", "drift-key", req)
+	if err != nil || !created || total != expected {
+		t.Fatalf("matching price: %v %v %v", total, created, err)
+	}
+	product.PriceCash = platform.NewMoneyCents(1200)
+	products.products["prod-1"] = product
+	replayID, replayTotal, created, err := svc.CreateAndFinalize(ctx, "tenant-1", "user-1", "drift-key", req)
+	if err != nil || created || replayID != id || replayTotal != total {
+		t.Fatalf("committed replay after price change: %q %v %v %v", replayID, replayTotal, created, err)
+	}
+	changed := product.PriceCash
+	req.Items[0].ExpectedUnitPrice = &changed
+	if _, _, _, err := svc.CreateAndFinalize(ctx, "tenant-1", "user-1", "drift-key", req); !errors.Is(err, common.ErrConflict) {
+		t.Fatalf("altered snapshot under committed key: %v", err)
+	}
+	if repo.insertSaleCount != 1 || stock.stock.Milli() != 9000 {
+		t.Fatal("unexpected duplicate sale or stock debit")
+	}
+}
+
+func TestLegacyPriceHashCompatibility(t *testing.T) {
+	req := SaleCreateRequest{
+		CashSessionID: "cash-1",
+		Items:         []SaleItemRequest{{ProductID: "prod-1", Qty: platform.NewQuantityMilli(1000)}},
+		Payments:      []SalePaymentRequest{{Method: "cash", Amount: platform.NewMoneyCents(1000), Installments: 1}},
+	}
+	legacy, err := saleRequestHash(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ignored := platform.NewMoneyCents(1)
+	req.Items[0].UnitPrice = &ignored
+	if hash, err := saleRequestHash(req); err != nil || hash != legacy {
+		t.Fatalf("deprecated field changed legacy hash: %v", err)
+	}
+	req.Items[0].ExpectedUnitPrice = &ignored
+	if hash, err := saleRequestHash(req); err != nil || hash == legacy {
+		t.Fatalf("new assertion must be bound to idempotency: %v", err)
+	}
+}

@@ -24,4 +24,7 @@ func TestRedisSecurityProbeAgainstLiveRedis(t *testing.T) {
 	if err := verifyRedisSecurityPrimitives(context.Background(), client); err != nil {
 		t.Fatalf("Redis security primitives must be atomic: %v", err)
 	}
+	if err := verifyRedisSessionFamilies(context.Background(), client); err != nil {
+		t.Fatalf("Redis session family startup contract failed: %v", err)
+	}
 }

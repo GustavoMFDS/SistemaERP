@@ -79,9 +79,9 @@ func (r *FiscalRepo) ListXML(ctx context.Context, tenantID string, limit, offset
 	return items, total, rows.Err()
 }
 
-func (r *FiscalRepo) GetXMLContent(ctx context.Context, tenantID string, id string) (fileName string, content []byte, err error) {
-	err = r.db.QueryRow(ctx, `SELECT file_name, content FROM invoice_xml_files WHERE tenant_id=$1 AND id=$2`, tenantID, id).Scan(&fileName, &content)
-	return fileName, content, err
+func (r *FiscalRepo) GetXMLContent(ctx context.Context, tx db.DBTX, tenantID string, id string) (fileName string, content []byte, sha256 string, err error) {
+	err = tx.QueryRow(ctx, `SELECT file_name, content, sha256 FROM invoice_xml_files WHERE tenant_id=$1 AND id=$2`, tenantID, id).Scan(&fileName, &content, &sha256)
+	return fileName, content, sha256, err
 }
 
 func (r *FiscalRepo) GetCompanyID(ctx context.Context, tx db.DBTX) (string, error) {

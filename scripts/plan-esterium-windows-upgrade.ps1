@@ -9,6 +9,8 @@ param(
     [Parameter(Mandatory = $true)][string]$CandidateBundleDir,
     [Parameter(Mandatory = $true)][string]$BackupDir,
     [Parameter(Mandatory = $true)][string]$ExternalBackupDir,
+    [string]$ApprovedInstalledManifestSHA256='',
+    [string]$TrustedInstalledPublisherThumbprint='',
     [switch]$TechnicalUnsignedPlan,
     [switch]$SyntheticCIFixture
 )
@@ -35,16 +37,53 @@ if ($installed -eq $candidate -or
     $candidate.StartsWith($installed + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Candidate bundle must be separate from the current installation.'
 }
+$hasOldApproval= -not [string]::IsNullOrWhiteSpace($ApprovedInstalledManifestSHA256) -or -not [string]::IsNullOrWhiteSpace($TrustedInstalledPublisherThumbprint)
+if ($hasOldApproval -and ($ApprovedInstalledManifestSHA256 -cnotmatch '^[a-fA-F0-9]{64}$' -or
+    $TrustedInstalledPublisherThumbprint -cnotmatch '^[a-fA-F0-9]{40}$' -or $SyntheticCIFixture -or $TechnicalUnsignedPlan)) {
+    throw 'Independent installed manifest and publisher approvals are both required for signed version-aware validation.'
+}
+function Assert-ApprovedInstalledInventory {
+    # The separately pinned installed manifest authorizes its own versioned
+    # verifier. Authenticate both historical helpers before executing either.
+    foreach ($path in @($installed,(Join-Path $installed 'tools'),(Join-Path $installed 'bundle-manifest.json'))) {
+        if (((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Installed validation paths must not be reparse points.'
+        }
+    }
+    $manifest=Join-Path $installed 'bundle-manifest.json'
+    if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -ne $ApprovedInstalledManifestSHA256) {
+        throw 'Installed bundle differs from independently approved manifest.'
+    }
+    $inventory=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    if ($inventory.schema -ne 1) { throw 'Unsupported installed manifest schema.' }
+    foreach ($name in @('verify-esterium-bundle.ps1','check-esterium-signed-release.ps1')) {
+        $path=Join-Path (Join-Path $installed 'tools') $name
+        $record=@($inventory.files | Where-Object { $_.path -ceq ('tools/'+$name) })
+        if ($record.Count -ne 1 -or $record[0].sha256 -cnotmatch '^[a-fA-F0-9]{64}$' -or
+            ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $record[0].sha256) {
+            throw 'Installed verification helper differs from approved inventory.'
+        }
+        $sig=Get-AuthenticodeSignature -LiteralPath $path
+        if ($sig.Status -ne 'Valid' -or $null -eq $sig.SignerCertificate -or
+            $sig.SignerCertificate.Thumbprint -ne $TrustedInstalledPublisherThumbprint) {
+            throw 'Installed verification helper lacks approved publisher signature.'
+        }
+    }
+    & (Join-Path $installed 'tools\check-esterium-signed-release.ps1') -BundleDir $installed -ExpectedManifestSHA256 $ApprovedInstalledManifestSHA256 -ExpectedPublisherThumbprint $TrustedInstalledPublisherThumbprint | Out-Null
+}
 foreach ($path in @($installed, $candidate)) {
     $item = Get-Item -LiteralPath $path -Force
     if (-not $item.PSIsContainer -or
         ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw 'Upgrade package paths must be physical directories.'
     }
-    # Use only the verifier bundled with the currently reviewed tool, never
-    # execute PowerShell obtained from a candidate or older installation.
-    $verifier = Join-Path $PSScriptRoot 'verify-esterium-bundle.ps1'
-    & $verifier -BundleDir $path | Out-Null
+    if ($path -eq $installed -and $hasOldApproval) {
+        Assert-ApprovedInstalledInventory
+    } else {
+        $verifier = Join-Path $PSScriptRoot 'verify-esterium-bundle.ps1'
+        & $verifier -BundleDir $path | Out-Null
+    }
 }
 if (-not $TechnicalUnsignedPlan) {
     $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $candidate 'esterium-server.exe')

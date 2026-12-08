@@ -74,6 +74,14 @@ func TestValidateRejectsWildcardCORS(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsNegativeTenantSwitchRateLimit(t *testing.T) {
+	cfg := validProdConfig()
+	cfg.RateLimitTenantSwitch = -1
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "rate limit values") {
+		t.Fatalf("expected negative rate limit validation error, got %v", err)
+	}
+}
+
 func TestValidateRejectsLongAccessTokenTTLInProd(t *testing.T) {
 	cfg := validProdConfig()
 	cfg.AccessTokenTTL = 30 * time.Minute
@@ -92,6 +100,21 @@ func TestValidateAllowsDevelopmentLocalhostCORS(t *testing.T) {
 
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected development localhost CORS config to validate: %v", err)
+	}
+}
+
+func TestValidateAllowsHTTPSLocalhostCORSOnlyOnLoopbackBind(t *testing.T) {
+	cfg := validProdConfig()
+	cfg.HTTPAddr = "127.0.0.1:8443"
+	cfg.CORSAllowedOrigins = []string{"https://localhost:8443"}
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected HTTPS localhost CORS on loopback-only listener: %v", err)
+	}
+
+	cfg.HTTPAddr = "0.0.0.0:8443"
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "localhost origins") {
+		t.Fatalf("expected HTTPS localhost CORS rejection on LAN listener, got %v", err)
 	}
 }
 
@@ -222,26 +245,27 @@ func TestValidateRejectsPlaceholderSecretsInProd(t *testing.T) {
 
 func validProdConfig() Config {
 	return Config{
-		Env:                "prod",
-		ServiceName:        "sistemaemgo-api",
-		HTTPAddr:           ":8080",
-		DatabaseURL:        "postgres://app:super-secret-password@db:5432/sistemaemgo?sslmode=verify-full",
-		RedisURL:           "rediss://:super-secret-redis-password@redis.example.internal:6379/0",
-		JWTSecret:          "this-is-a-very-long-production-jwt-secret",
-		JWTIssuer:          "sistemaemgo",
-		AccessTokenTTL:     15 * time.Minute,
-		RefreshTokenTTL:    30 * 24 * time.Hour,
-		CORSAllowedOrigins: []string{"https://app.example.com"},
-		CORSAllowedMethods: []string{"GET", "POST"},
-		CORSAllowedHeaders: []string{"Authorization", "Content-Type"},
-		MetricsBearerToken: "metrics-secret",
-		RateLimitLogin:     10,
-		RateLimitLoginID:   5,
-		RateLimitLoginIPID: 5,
-		RateLimitRefresh:   30,
-		RateLimitLogout:    30,
-		RateLimitSales:     60,
-		RateLimitFiscal:    20,
-		FiscalProvider:     "disabled",
+		Env:                   "prod",
+		ServiceName:           "sistemaemgo-api",
+		HTTPAddr:              ":8080",
+		DatabaseURL:           "postgres://app:super-secret-password@db:5432/sistemaemgo?sslmode=verify-full",
+		RedisURL:              "rediss://:super-secret-redis-password@redis.example.internal:6379/0",
+		JWTSecret:             "this-is-a-very-long-production-jwt-secret",
+		JWTIssuer:             "sistemaemgo",
+		AccessTokenTTL:        15 * time.Minute,
+		RefreshTokenTTL:       30 * 24 * time.Hour,
+		CORSAllowedOrigins:    []string{"https://app.example.com"},
+		CORSAllowedMethods:    []string{"GET", "POST"},
+		CORSAllowedHeaders:    []string{"Authorization", "Content-Type"},
+		MetricsBearerToken:    "metrics-secret",
+		RateLimitLogin:        10,
+		RateLimitLoginID:      5,
+		RateLimitLoginIPID:    5,
+		RateLimitRefresh:      30,
+		RateLimitLogout:       30,
+		RateLimitTenantSwitch: 10,
+		RateLimitSales:        60,
+		RateLimitFiscal:       20,
+		FiscalProvider:        "disabled",
 	}
 }

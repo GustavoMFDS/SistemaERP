@@ -9,6 +9,17 @@ import (
 )
 
 func RequireTrustedOrigin(cfg config.Config) func(http.Handler) http.Handler {
+	return requireTrustedOrigin(cfg, false)
+}
+
+// RequireTrustedOriginStrict always requires an explicit trusted Origin or
+// Referer, including development and test configurations. Use it for endpoints
+// that rotate browser session credentials.
+func RequireTrustedOriginStrict(cfg config.Config) func(http.Handler) http.Handler {
+	return requireTrustedOrigin(cfg, true)
+}
+
+func requireTrustedOrigin(cfg config.Config, strict bool) func(http.Handler) http.Handler {
 	allowed := make(map[string]struct{}, len(cfg.CORSAllowedOrigins))
 	for _, origin := range cfg.CORSAllowedOrigins {
 		origin = strings.TrimSpace(origin)
@@ -42,7 +53,7 @@ func RequireTrustedOrigin(cfg config.Config) func(http.Handler) http.Handler {
 				return
 			}
 
-			if cfg.IsProdLike() {
+			if strict || cfg.IsProdLike() {
 				writeMiddlewareError(w, r, http.StatusForbidden, "csrf_origin_required", "origin required")
 				return
 			}

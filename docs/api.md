@@ -70,6 +70,16 @@ Response:
 
 
 `permissions` reflects the effective tenant-scoped RBAC for the tenant in the current access token. It is useful for UI capability hints; protected endpoints still enforce permissions server-side.
+### GET `/auth/tenants`
+
+Requires the current authenticated access token. Returns `items` (company ID,
+legal name and CNPJ) for the caller's explicit active memberships, plus
+`current_tenant_id` from the authenticated token. No account linking, token
+issuance, company switching or business-data access occurs. Disabled links
+and companies belonging solely to other users are excluded. Legacy development
+fallback does not create a listed membership. The endpoint is non-cacheable
+and refuses lists above 200 rather than returning an incomplete list.
+
 ## Funcionários — administração restrita por CNPJ
 
 A migration `0033_staff_invitations` adiciona convites com hash de token,
@@ -1035,7 +1045,7 @@ Allowed transitions are `open -> in_progress`, `open -> rejected`, `open -> canc
 
 ### POST `/privacy/requests/{id}/export`
 
-Exports available personal data for `customer` or `user` subjects. Fiscal/accounting records are not deleted by this operation.
+Exports available personal data for `customer` or `user` subjects. Fiscal/accounting records are not deleted by this operation. Each included collection is limited to 200 records; a section with more records returns HTTP 422 `export_limit` without a partial export or success audit. A controlled full-export procedure is required for larger histories; this endpoint does not provide pagination. Query, scan or iteration errors return no export. Success requires committing the audit before releasing the payload.
 
 ### POST `/privacy/requests/{id}/anonymize`
 
@@ -1137,3 +1147,7 @@ Lists return/exchange records. Optional query: `sale_id`.
 ### GET `/returns/{id}`
 
 Returns the header and returned items for one return.
+
+## Data comercial dos relatórios financeiros
+
+Os filtros `from` e `to` de dashboard financeiro, visão do proprietário e pagamentos representam datas inclusivas no fuso `America/Sao_Paulo`, independentemente do fuso do servidor, sessão PostgreSQL ou terminal. A consulta usa início da primeira data inclusivo e início do dia seguinte à última data exclusivo. Os endpoints dashboard e visão do proprietário retornam `timezone` e usam a data comercial quando omitida; pagamentos continuam sem limite de data quando omitida. A política segue o ranking e contas existentes; não introduz configuração de fuso por empresa nesta etapa. Timestamps permanecem armazenados como instantes, sem regravar histórico. Windows inclui a base IANA no binário Go.

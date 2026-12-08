@@ -1,4 +1,4 @@
-import { expect, test } from './fixtures'
+import { cashTest as test, expect } from './fixtures'
 
 async function login(page: import('@playwright/test').Page) {
   await page.goto('/login')
@@ -29,6 +29,7 @@ test('double finalize intent produces only one sale request', async ({ page }) =
 
   await page.getByRole('link', { name: 'PDV' }).click()
   await page.getByRole('button', { name: 'Abrir' }).click()
+  await expect(page.getByRole('heading', { name: 'Caixa aberto' })).toBeVisible()
   await page.getByRole('region', { name: 'Produtos da venda' }).getByRole('combobox').first().selectOption({ index: 1 })
   await page.getByRole('button', { name: 'Adicionar', exact: true }).click()
 
@@ -46,13 +47,24 @@ test('double finalize intent produces only one sale request', async ({ page }) =
   })
 
   await page.getByRole('checkbox', { name: 'Confirmei que o Pix foi recebido.' }).check()
-  await page.getByRole('button', { name: 'Finalizar venda' }).evaluate((element) => {
+  const finalizeButton = page.getByRole('button', { name: 'Finalizar venda' })
+  await expect(finalizeButton).toBeEnabled({ timeout: 10000 })
+  const saleResponsePromise = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/api/v1/sales' && response.request().method() === 'POST',
+    { timeout: 15000 },
+  )
+  await finalizeButton.evaluate((element) => {
     const button = element as HTMLButtonElement
     button.click()
     button.click()
   })
 
-  await expect(page.getByText(/Venda finalizada:/)).toBeVisible()
+  const saleResponse = await saleResponsePromise
+  if (!saleResponse.ok()) {
+    const responseBody = await saleResponse.text()
+    throw new Error(`Sale POST failed (${saleResponse.status()}): ${responseBody.slice(0, 500)}`)
+  }
+  await expect(page.getByText(/Venda finalizada:/)).toBeVisible({ timeout: 10000 })
   expect(salePosts).toBe(1)
   expect(keys).toHaveLength(1)
   expect(keys[0]).not.toBe('')
@@ -116,7 +128,7 @@ test('rebinding an already committed legacy sale preserves key and cannot duplic
       body: { opening_amount: 0, notes: 'round4 rebind cash' },
     })
 
-    const itemID = queue.enqueueRequest({
+    const itemID = await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
       body: originalBody,
@@ -138,7 +150,7 @@ test('rebinding an already committed legacy sale preserves key and cannot duplic
     item.attentionReason = 'legacy_migration'
     localStorage.setItem(storageKey, JSON.stringify(stored))
 
-    if (!queue.rebindQueueItemToCashSession(itemID, secondCash.id)) {
+    if (!await queue.rebindQueueItemToCashSession(itemID, secondCash.id)) {
       throw new Error('rebind failed')
     }
 
@@ -152,7 +164,7 @@ test('rebinding an already committed legacy sale preserves key and cannot duplic
     const flushed = await queue.flushQueue()
     const after = await apiJson<{ total: number }>('/api/v1/sales?limit=200&offset=0')
 
-    queue.discardQueueItem(itemID)
+    await queue.discardQueueItem(itemID)
     await apiJson(`/api/v1/cash/sessions/${secondCash.id}/close`, {
       method: 'POST',
       body: { closing_amount: 0, notes: 'round4 cleanup' },
@@ -227,7 +239,7 @@ test('logout is blocked while offline finalized sales are preserved', async ({ p
 
   const queuedId = await page.evaluate(async () => {
     const queue = await import('/src/lib/offlineQueue.ts')
-    return queue.enqueueRequest({
+    return await queue.enqueueRequest({
       method: 'POST',
       path: '/api/v1/sales',
       body: {
@@ -256,7 +268,7 @@ test('logout is blocked while offline finalized sales are preserved', async ({ p
 
   await page.evaluate(async (id) => {
     const queue = await import('/src/lib/offlineQueue.ts')
-    if (!queue.discardQueueItem(id)) throw new Error('queued item was not discarded')
+    if (!await queue.discardQueueItem(id)) throw new Error('queued item was not discarded')
   }, queuedId)
 
   await page.getByRole('button', { name: 'Sair' }).click()
@@ -317,7 +329,7 @@ test('legacy offline queue blocks cash close until explicitly reviewed', async (
 
   await page.evaluate(async () => {
     const { discardLegacyQueue } = await import('/src/lib/offlineQueue.ts')
-    discardLegacyQueue()
+    await discardLegacyQueue()
   })
 
   await page.getByRole('button', { name: 'Fechar caixa' }).click()
@@ -363,7 +375,7 @@ test('logout is blocked while legacy offline work is unresolved', async ({ page 
 
   await page.evaluate(async () => {
     const { discardLegacyQueue } = await import('/src/lib/offlineQueue.ts')
-    discardLegacyQueue()
+    await discardLegacyQueue()
   })
 
   await page.getByRole('button', { name: 'Sair' }).click()
