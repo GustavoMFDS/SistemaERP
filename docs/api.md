@@ -1067,6 +1067,8 @@ Inactivates supported subjects where applicable. Currently user accounts can be 
 }
 ```
 
+New consent records require a valid `subject_id` for an existing customer or user membership in the authenticated tenant. Missing or malformed subject IDs return HTTP 422; an unrelated or nonexistent subject returns 404. Existing historical records are not rewritten or removed by this validation.
+
 ### GET `/privacy/consents`
 
 Returns tenant-scoped consent records.

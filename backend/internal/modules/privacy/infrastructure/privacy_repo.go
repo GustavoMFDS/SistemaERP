@@ -322,6 +322,9 @@ func (r *Repo) mutateUserSubject(ctx context.Context, tenantID, subjectID string
 }
 
 func (r *Repo) RecordConsent(ctx context.Context, tenantID, requestID string, req privacyapp.ConsentCreateRequest, event audit.Event) (string, error) {
+	if req.SubjectID == nil || *req.SubjectID == "" {
+		return "", common.ErrValidation
+	}
 	tx, err := r.db.Begin(ctx)
 	if err != nil {
 		return "", err

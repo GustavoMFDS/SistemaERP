@@ -118,6 +118,22 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		t.Fatal("consent creation not rolled back")
 	}
 	goodAudit := audit.Event{ActorUserID: admin}
+	unidentified := consent
+	unidentified.SubjectID = nil
+	if id, err := svc.RecordConsent(ctx, a, "consent-ci-unidentified", unidentified, goodAudit); id != "" || !errors.Is(err, common.ErrValidation) {
+		t.Fatalf("unidentified consent accepted through service: id=%q err=%v", id, err)
+	}
+	consentEvent := audit.Event{TenantID: a, ActorUserID: admin, Action: "privacy.consent.create", ResourceType: "consent_record", Outcome: "success"}
+	if id, err := repo.RecordConsent(ctx, a, "consent-ci-unidentified", unidentified, consentEvent); id != "" || !errors.Is(err, common.ErrValidation) {
+		t.Fatalf("unidentified consent accepted through repository: id=%q err=%v", id, err)
+	}
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM consent_records WHERE tenant_id=$1", a).Scan(&consentCount); err != nil || consentCount != 0 {
+		t.Fatal("unidentified consent persisted")
+	}
+	var unidentifiedAudits int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND action='privacy.consent.create'", a).Scan(&unidentifiedAudits); err != nil || unidentifiedAudits != 0 {
+		t.Fatal("unidentified consent produced success audit")
+	}
 	createRequest := privacyapp.CreateRequest{SubjectType: "user", SubjectID: &shared, RequestType: "export"}
 	if id, err := svc.CreateRequest(ctx, a, admin, "request-ci", createRequest, badAudit); err == nil || id != "" {
 		t.Fatal("request committed without audit")
