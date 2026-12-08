@@ -579,6 +579,135 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 				}
 			})
 		}
+		// In the opposite order, hold the audit table in the disposable
+		// database to pause each operation after its actor guard. Observe
+		// both blocking edges before allowing the operation to commit.
+		for i, tc := range cases {
+			t.Run(tc.name+"_mutation_first", func(t *testing.T) {
+				run, stop := context.WithTimeout(ctx, 5*time.Second)
+				defer stop()
+				if _, err := pool.Exec(run, "UPDATE user_tenants SET active=true WHERE tenant_id=$1 AND user_id=$2", a, admin); err != nil {
+					t.Fatal(err)
+				}
+				before := snapshot()
+				gate, err := pool.Begin(run)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gate.Rollback(context.Background())
+				var gatePID int32
+				if err := gate.QueryRow(run, "SELECT pg_backend_pid()").Scan(&gatePID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := gate.Exec(run, "LOCK TABLE audit_logs IN SHARE MODE"); err != nil {
+					t.Fatal(err)
+				}
+				mutation := make(chan error, 1)
+				go func() { mutation <- tc.call(run) }()
+				var workerPID int32
+				for {
+					err := pool.QueryRow(run, "SELECT pid FROM pg_stat_activity WHERE application_name=$1 AND $2=ANY(pg_blocking_pids(pid))", appName, gatePID).Scan(&workerPID)
+					if err == nil {
+						break
+					}
+					if !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatal(err)
+					}
+					select {
+					case err := <-mutation:
+						t.Fatalf("mutation escaped audit gate: %v", err)
+					case <-run.Done():
+						t.Fatal("audit gate was not observed")
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				revocation := make(chan error, 1)
+				revokerPID := make(chan int32, 1)
+				go func() {
+					tx, err := pool.Begin(run)
+					if err != nil {
+						revocation <- err
+						return
+					}
+					defer tx.Rollback(context.Background())
+					var pid int32
+					if err := tx.QueryRow(run, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+						revocation <- err
+						return
+					}
+					revokerPID <- pid
+					if _, err := tx.Exec(run, "UPDATE user_tenants SET active=false WHERE tenant_id=$1 AND user_id=$2", a, admin); err != nil {
+						revocation <- err
+						return
+					}
+					revocation <- tx.Commit(run)
+				}()
+				var pid int32
+				select {
+				case pid = <-revokerPID:
+				case err := <-revocation:
+					t.Fatalf("revocation failed to start: %v", err)
+				case <-run.Done():
+					t.Fatal("revocation did not start")
+				}
+				for {
+					var blocked bool
+					if err := pool.QueryRow(run, "SELECT $1::int=ANY(pg_blocking_pids($2::int))", workerPID, pid).Scan(&blocked); err != nil {
+						t.Fatal(err)
+					}
+					if blocked {
+						break
+					}
+					select {
+					case err := <-revocation:
+						t.Fatalf("revocation escaped actor guard: %v", err)
+					case <-run.Done():
+						t.Fatal("actor lock was not observed")
+					case <-time.After(10 * time.Millisecond):
+					}
+				}
+				if err := gate.Commit(run); err != nil {
+					t.Fatal(err)
+				}
+				for _, result := range []chan error{mutation, revocation} {
+					select {
+					case err := <-result:
+						if err != nil {
+							t.Fatal(err)
+						}
+					case <-run.Done():
+						t.Fatal("serialized operations did not finish")
+					}
+				}
+				want := before
+				want[2]++
+				if i == 0 {
+					want[0]++
+				}
+				if i == 2 {
+					want[1]++
+				}
+				if got := snapshot(); got != want {
+					t.Fatalf("serialized mutation counts: got %v want %v", got, want)
+				}
+				var active bool
+				if err := pool.QueryRow(run, "SELECT active FROM user_tenants WHERE tenant_id=$1 AND user_id=$2", a, admin).Scan(&active); err != nil || active {
+					t.Fatal("revocation did not commit")
+				}
+				if i == 1 {
+					current, err := repo.GetRequest(run, a, request)
+					if err != nil || current.Status != "cancelled" {
+						t.Fatal("authorized status mutation did not commit")
+					}
+				}
+				if i == 3 {
+					var withdrawn bool
+					if err := pool.QueryRow(run, "SELECT withdrawn_at IS NOT NULL FROM consent_records WHERE tenant_id=$1 AND id=$2", a, freshConsent).Scan(&withdrawn); err != nil || !withdrawn {
+						t.Fatal("authorized consent withdrawal did not commit")
+					}
+				}
+			})
+		}
 		// Restore only the synthetic actor created by this test.
 		if _, err := pool.Exec(ctx, "UPDATE user_tenants SET active=true WHERE tenant_id=$1 AND user_id=$2", a, admin); err != nil {
 			t.Fatal(err)
