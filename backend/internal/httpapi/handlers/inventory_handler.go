@@ -174,6 +174,9 @@ func (h *InventoryHandler) Adjust(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
+	if !requireRouteUUID(w, r, req.ProductID) {
+		return
+	}
 	if err := h.svc.Adjust(r.Context(), au.TenantID, au.UserID, req); err != nil {
 		status := http.StatusBadRequest
 		switch err {
