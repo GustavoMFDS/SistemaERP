@@ -213,3 +213,21 @@ func TestSubjectActionsRejectMalformedRequestBeforeRepositoryAccess(t *testing.T
 		t.Fatalf("invalid block: %v", err)
 	}
 }
+
+func TestConsentRequiresIdentifiedSubject(t *testing.T) {
+	blank := "  "
+	malformed := "not-a-uuid"
+	for _, subjectType := range []string{"user", "customer"} {
+		for _, subject := range []*string{nil, &blank, &malformed} {
+			repo := &fakePrivacyRepo{}
+			svc := NewService(repo)
+			id, err := svc.RecordConsent(context.Background(), "tenant-1", "req-1", ConsentCreateRequest{
+				SubjectType: subjectType, SubjectID: subject, Purpose: "marketing",
+				ConsentTextVersion: "v1", Source: "web",
+			}, audit.Event{ActorUserID: "actor-1"})
+			if err != common.ErrValidation || id != "" || repo.consentTenant != "" {
+				t.Fatalf("unidentified %s consent accepted: id=%q err=%v", subjectType, id, err)
+			}
+		}
+	}
+}

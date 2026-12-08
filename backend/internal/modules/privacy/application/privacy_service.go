@@ -202,7 +202,7 @@ func validateCreateRequest(req CreateRequest) error {
 }
 
 func validateConsent(req ConsentCreateRequest) error {
-	if !validSubjectType(req.SubjectType) || req.SubjectID != nil && !isUUID(*req.SubjectID) {
+	if !validSubjectType(req.SubjectType) || req.SubjectID == nil || !isUUID(*req.SubjectID) {
 		return common.ErrValidation
 	}
 	if len(req.Purpose) < 3 || len(req.Purpose) > 120 {
