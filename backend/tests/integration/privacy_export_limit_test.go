@@ -51,7 +51,7 @@ func TestPrivacyExportLimitAndAuditCommit(t *testing.T) {
 		cleanup, done := context.WithTimeout(context.Background(), 15*time.Second)
 		defer done()
 		if request != "" {
-			if _, err := pool.Exec(cleanup, "DELETE FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND action='privacy.subject.export'", tenant, request); err != nil {
+			if _, err := pool.Exec(cleanup, "DELETE FROM audit_logs WHERE tenant_id=$1 AND resource_id IN (SELECT id FROM data_subject_requests WHERE tenant_id=$1 AND subject_type='customer' AND subject_id=$2) AND action IN ('privacy.subject.export','privacy.subject.anonymize')", tenant, customer); err != nil {
 				t.Error(err)
 			}
 		}
@@ -151,4 +151,49 @@ func TestPrivacyExportLimitAndAuditCommit(t *testing.T) {
 		t.Fatal("export did not resume after cancellation")
 	}
 	assertAudits(1)
+
+	// The customer row remains intact except for the supported contact fields.
+	if _, err := pool.Exec(ctx, "UPDATE customers SET name='Synthetic contact', email='synthetic@example.invalid', phone='00000000000' WHERE tenant_id=$1 AND id=$2", tenant, customer); err != nil {
+		t.Fatal(err)
+	}
+	var anonymization string
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO data_subject_requests(tenant_id,subject_type,subject_id,request_type,status,created_by_user_id)
+		VALUES ($1,'customer',$2,'anonymization','in_progress',$3) RETURNING id::text
+	`, tenant, customer, actor).Scan(&anonymization); err != nil {
+		t.Fatal(err)
+	}
+	assertCustomer := func(wantName, wantStatus string, cleared bool, wantAudits int) {
+		t.Helper()
+		var name, status string
+		var contactCleared, resolved bool
+		if err := pool.QueryRow(ctx, `
+			SELECT c.name, c.email IS NULL AND c.phone IS NULL AND c.document IS NULL,
+			       r.status, r.resolved_at IS NOT NULL
+			FROM customers c JOIN data_subject_requests r ON r.tenant_id=c.tenant_id AND r.subject_id=c.id
+			WHERE c.tenant_id=$1 AND c.id=$2 AND r.id=$3
+		`, tenant, customer, anonymization).Scan(&name, &contactCleared, &status, &resolved); err != nil {
+			t.Fatal(err)
+		}
+		if name != wantName || status != wantStatus || contactCleared != cleared || resolved != (wantStatus == "completed") {
+			t.Fatal("unexpected customer or request state")
+		}
+		var count int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 AND action='privacy.subject.anonymize'", tenant, anonymization).Scan(&count); err != nil || count != wantAudits {
+			t.Fatalf("anonymization audit count=%d want=%d err=%v", count, wantAudits, err)
+		}
+	}
+	assertCustomer("Synthetic contact", "in_progress", false, 0)
+	if err := svc.AnonymizeSubject(ctx, tenant, anonymization, badEvent); err == nil {
+		t.Fatal("customer anonymization committed despite audit failure")
+	}
+	assertCustomer("Synthetic contact", "in_progress", false, 0)
+	if err := svc.AnonymizeSubject(ctx, tenant, anonymization, event); err != nil {
+		t.Fatal(err)
+	}
+	assertCustomer("Titular anonimizado", "completed", true, 1)
+	if err := svc.AnonymizeSubject(ctx, tenant, anonymization, event); !errors.Is(err, common.ErrConflict) {
+		t.Fatalf("completed customer anonymization replay: %v", err)
+	}
+	assertCustomer("Titular anonimizado", "completed", true, 1)
 }
