@@ -27,7 +27,32 @@ test('retail modules reject malformed UUIDs before database access', async ({ pa
       }
     }
 
+    const validID = crypto.randomUUID()
+    const sale = {
+      cash_session_id: validID,
+      customer_id: null as string | null,
+      discount_value: 0,
+      items: [{ product_id: validID, qty: 1, discount_value: 0 }],
+      payments: [{ method: 'cash', amount: 1 }],
+    }
+    const postSale = (body: typeof sale) => statusFor('/api/v1/sales', {
+      method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() }, body,
+    })
     return {
+      saleBadCash: await postSale({ ...sale, cash_session_id: 'not-a-uuid' }),
+      saleBadCustomer: await postSale({ ...sale, customer_id: 'not-a-uuid' }),
+      saleBadProduct: await postSale({ ...sale, items: [{ ...sale.items[0], product_id: 'not-a-uuid' }] }),
+      inventoryQuery: await statusFor('/api/v1/inventory/movements?product_id=not-a-uuid'),
+      inventoryAdjust: await statusFor('/api/v1/inventory/adjust', {
+        method: 'POST', body: { product_id: 'not-a-uuid', delta: 1, reason: 'synthetic boundary', type: 'adjustment' },
+      }),
+      fiscalGenerate: await statusFor('/api/v1/fiscal/nfe/xml', { method: 'POST', body: { sale_id: 'not-a-uuid' } }),
+      fiscalDownload: await statusFor('/api/v1/fiscal/nfe/xml/not-a-uuid/download'),
+      financeBadFrom: await statusFor('/api/v1/finance/dashboard?from=not-a-date&to=2026-09-25'),
+      financeReverseRange: await statusFor('/api/v1/finance/dashboard?from=2026-09-26&to=2026-09-25'),
+      missingConsent: await statusFor('/api/v1/privacy/consents', {
+        method: 'POST', body: { subject_type: 'user', subject_id: crypto.randomUUID(), purpose: 'synthetic boundary', consent_text_version: 'v1', source: 'e2e' },
+      }),
       productGet: await statusFor('/api/v1/products/not-a-uuid'),
       productUpdate: await statusFor('/api/v1/products/not-a-uuid', { method: 'PUT', body: {} }),
       saleGet: await statusFor('/api/v1/sales/not-a-uuid'),
@@ -66,6 +91,16 @@ test('retail modules reject malformed UUIDs before database access', async ({ pa
     }
   })
 
+  expect(statuses.saleBadCash).toBe(422)
+  expect(statuses.saleBadCustomer).toBe(422)
+  expect(statuses.saleBadProduct).toBe(422)
+  expect(statuses.inventoryQuery).toBe(422)
+  expect(statuses.inventoryAdjust).toBe(422)
+  expect(statuses.fiscalGenerate).toBe(422)
+  expect(statuses.fiscalDownload).toBe(422)
+  expect(statuses.financeBadFrom).toBe(422)
+  expect(statuses.financeReverseRange).toBe(422)
+  expect(statuses.missingConsent).toBe(404)
   expect(statuses.productGet).toBe(422)
   expect(statuses.productUpdate).toBe(422)
   expect(statuses.saleGet).toBe(422)

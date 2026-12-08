@@ -82,6 +82,17 @@ func (h *SalesHandler) CreateAndFinalize(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
 		return
 	}
+	if !requireRouteUUID(w, r, req.CashSessionID) {
+		return
+	}
+	if req.CustomerID != nil && !requireRouteUUID(w, r, *req.CustomerID) {
+		return
+	}
+	for _, item := range req.Items {
+		if !requireRouteUUID(w, r, item.ProductID) {
+			return
+		}
+	}
 	hasDiscount := req.DiscountValue > 0
 	if !hasDiscount {
 		for _, item := range req.Items {
