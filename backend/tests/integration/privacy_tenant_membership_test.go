@@ -204,8 +204,17 @@ func TestPrivacyUserActionsRespectTenantMembership(t *testing.T) {
 		if err != nil || got.Status != want {
 			t.Fatalf("request status=%s want=%s err=%v", got.Status, want, err)
 		}
+		if want == "completed" && got.ResolvedAt == nil {
+			t.Fatal("completed request has no resolution timestamp")
+		}
 	}
 	blockEvent := requestEvent(a, shared, "blocking", "privacy.subject.block")
+	if data, err := svc.ExportSubjectData(ctx, a, createdRequest, goodAudit); !errors.Is(err, common.ErrConflict) || data != nil {
+		t.Fatalf("open request authorized export: %v", err)
+	}
+	if data, err := svc.ExportSubjectData(ctx, a, blockEvent.ResourceID, goodAudit); !errors.Is(err, common.ErrConflict) || data != nil {
+		t.Fatalf("blocking request authorized export: %v", err)
+	}
 	// Wrong request type, wrong subject and wrong tenant cannot authorize a mutation.
 	wrongKind := requestEvent(a, shared, "export", "privacy.subject.block")
 	if err := repo.BlockSubject(ctx, a, "user", shared, wrongKind); !errors.Is(err, common.ErrConflict) {
