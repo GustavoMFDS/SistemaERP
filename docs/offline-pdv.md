@@ -124,7 +124,8 @@ Carrinho suspenso e fila offline são conceitos diferentes:
 
 - Carrinho suspenso é apenas rascunho local, escopado por tenant+usuário; não cria venda nem reserva estoque.
 - O navegador mantém no máximo 20 carrinhos suspensos e rejeita o próximo em vez de descartar silenciosamente um rascunho antigo.
-- Se houver qualquer item na fila offline, o logout é bloqueado até sincronização, reconciliação ou descarte explícito item a item no PDV.
+- Se houver qualquer item na fila offline de qualquer CNPJ da conta, o logout é bloqueado até sincronização, reconciliação ou descarte explícito. Armazenamento ilegível não vazio também bloqueia a saída. Valores ausentes, vazios, compostos apenas por espaços ou arrays JSON vazios não representam intenções pendentes, em conformidade com a leitura da fila no PDV.
+- Após confirmação da revogação no servidor, apenas as chaves de fila originalmente vazias e com conteúdo inalterado são elegíveis para limpeza. Filas modificadas durante a requisição são preservadas. A releitura é complementar ao Web Lock, não um compare-and-delete atômico contra escritores que ignoram o bloqueio.
 - A fila legada global também bloqueia logout enquanto não for importada ou descartada explicitamente, evitando que trabalho não escopado fique disponível para o próximo usuário autenticado no mesmo navegador.
 - Falha ao revogar a sessão no servidor preserva token e todo o estado local.
 - Carrinhos suspensos permanecem salvos no escopo tenant+usuário após logout e reaparecem quando o mesmo operador entra novamente.
@@ -138,3 +139,7 @@ Carrinho suspenso e fila offline são conceitos diferentes:
 - O operador deve sincronizar ou reconciliar essas vendas antes do fechamento, preservando o período físico/financeiro em que elas ocorreram.
 - Carrinho suspenso não bloqueia fechamento porque ainda não é venda nem intenção finalizada e não está vinculado a uma sessão de caixa.
 - O bloqueio local complementa, mas não substitui, a validação server-side de sessão aberta usada na criação da venda.
+
+## Proteção de preço em registros offline antigos
+
+Uma venda enfileirada só é elegível para reenvio ou vinculação se todos os itens tiverem `expected_unit_price` numérico, finito e positivo. `unit_price` legado é ignorado pelo servidor e não constitui uma asserção de preço. Ausência ou invalidez do snapshot coloca a intenção em `price_snapshot_missing`, preservando payload, pagamentos, chave e idade original. Não inferir preço atual, converter campo antigo ou gerar nova chave automaticamente. Consulte a venda no servidor antes de descarte ou reconciliação explícita. Os limites de retenção têm precedência. O contrato online da API não muda.

@@ -104,7 +104,7 @@ test('legacy offline queue is visible and requires explicit operator reconciliat
           createdAt: Date.now(),
           method: 'POST',
           path: '/api/v1/sales',
-          body: { cash_session_id: 'legacy-cash', items: [], payments: [] },
+          body: { cash_session_id: 'legacy-cash', items: [{ product_id: 'synthetic-product', qty: 1, discount_value: 0, expected_unit_price: 10 }], payments: [{ method: 'pix', amount: 10 }] },
           headers: { 'Idempotency-Key': 'legacy-idem-1' },
         },
       ]),
