@@ -6,6 +6,30 @@ $path=Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\resume-esterium-part
 $t=$null;$e=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($path,[ref]$t,[ref]$e)
 if($e.Count){throw 'Activation AST invalid.'}
+$originFunction=@($ast.FindAll({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Get-ApprovedLabOrigin'},$true))
+if($originFunction.Count -ne 1){throw 'Origin gate missing or ambiguous.'}
+. ([scriptblock]::Create($originFunction[0].Extent.Text))
+function Test-Origin([string]$approved,[string]$public,[string]$cors,[bool]$accepted){
+    $actual=$null;$failure=$null
+    try{$actual=Get-ApprovedLabOrigin $approved @{APP_PUBLIC_URL=$public;CORS_ALLOWED_ORIGINS=$cors}}catch{$failure=$_.Exception.Message}
+    if($accepted){
+        if($failure -or $actual -cne $approved){throw 'Approved origin did not survive gate.'}
+    }elseif($null -ne $actual -or $failure -cnotin @('Unapproved lab origin.','Original lab origin mismatch.')){
+        throw 'Unapproved origin was not refused.'
+    }
+}
+$ip='https://10.0.2.15:8443';$dns='https://erp-lab295.invalid:8443'
+Test-Origin $ip $ip $ip $true
+Test-Origin $dns $dns $dns $true
+Test-Origin $dns $ip $ip $false
+Test-Origin $dns $dns $ip $false
+Test-Origin $ip $dns $dns $false
+Test-Origin $dns '' $dns $false
+Test-Origin $dns $dns '' $false
+foreach($bad in @('https://other.invalid:8443','http://erp-lab295.invalid:8443','https://erp-lab295.invalid:8444','https://erp-lab295.invalid:8443/','https://user@erp-lab295.invalid:8443','https://ERP-LAB295.invalid:8443','https://erp-lab295.invalid:8443?x=1')){
+    Test-Origin $bad $bad $bad $false
+}
+Write-Output 'PASS: 14 explicit origin acceptance/refusal cases; no service changes.'
 $statements=@($ast.EndBlock.Statements)
 $start=-1
 for($i=0;$i -lt $statements.Count;$i++){

@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$InspectorScriptSHA256,
     [Parameter(Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$TLSCertSHA256,
     [Parameter(Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$TLSKeySHA256,
+    [Parameter(Mandatory=$true)][string]$ApprovedOriginalOrigin,
     [switch]$Activate
 )
 $ErrorActionPreference='Stop'
@@ -39,6 +40,18 @@ function Assert-Protected([string]$Path){
     foreach($ace in (Get-Acl -LiteralPath $Path).Access){
         if($ace.AccessControlType -eq 'Allow' -and ($ace.FileSystemRights -band $mask) -and $ace.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin @('S-1-5-18','S-1-5-32-544')){throw 'Unapproved writer.'}
     }
+}
+function Get-ApprovedLabOrigin([string]$ApprovedOrigin,[hashtable]$InstalledSettings){
+    # Two explicitly reviewed isolated lab identities only. No arbitrary
+    # hostname, port, userinfo, path, wildcard or expanded client scope.
+    if($ApprovedOrigin -cnotin @('https://10.0.2.15:8443','https://erp-lab295.invalid:8443')){
+        throw 'Unapproved lab origin.'
+    }
+    if($InstalledSettings['APP_PUBLIC_URL'] -cne $ApprovedOrigin -or
+        $InstalledSettings['CORS_ALLOWED_ORIGINS'] -cne $ApprovedOrigin){
+        throw 'Original lab origin mismatch.'
+    }
+    return $ApprovedOrigin
 }
 function Get-ExactService([string]$Name){
     $s=@(Get-CimInstance Win32_Service -Filter "Name='$Name'")
@@ -77,7 +90,6 @@ $key=Assert-Physical (Join-Path $root 'Secrets\https-server-key.pem')
 if((Get-FileHash -LiteralPath $cert).Hash -ine $TLSCertSHA256 -or (Get-FileHash -LiteralPath $key).Hash -ine $TLSKeySHA256){throw 'Original staged TLS material mismatch.'}
 # Bind to the exact lab origin/CIDR approved for this VM. Do not infer an
 # expanded network scope or rewrite existing service configuration.
-$origin='https://10.0.2.15:8443'
 $listen='0.0.0.0:8443'
 $cidr='10.0.2.15/32'
 if(@(Get-NetIPAddress -AddressFamily IPv4 -IPAddress '10.0.2.15' -ErrorAction Stop).Count -ne 1){throw 'Original guest IP absent.'}
@@ -89,7 +101,8 @@ foreach($entry in @((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlS
     if($envMap.ContainsKey($k)){throw 'Duplicate service setting.'}
     $envMap[$k]=$entry.Substring($i+1)
 }
-if($envMap['HTTP_ADDR'] -cne $listen -or $envMap['APP_PUBLIC_URL'] -cne $origin -or $envMap['CORS_ALLOWED_ORIGINS'] -cne $origin -or
+$origin=Get-ApprovedLabOrigin $ApprovedOriginalOrigin $envMap
+if($envMap['HTTP_ADDR'] -cne $listen -or
     $envMap['ESTERIUM_TLS_CERT_FILE'] -ine $cert -or $envMap['ESTERIUM_TLS_KEY_FILE'] -ine $key -or
     $envMap['FISCAL_PROVIDER'] -cne 'disabled' -or $envMap['NFCE_SEFAZ_PRODUCTION_ENABLED'] -cne 'false' -or $envMap['NFCE_SEFAZ_HOMOLOGATION_ENABLED'] -cne 'false'){throw 'Original lab settings mismatch.'}
 $erp=Get-ExactService 'EsteriumERP'
