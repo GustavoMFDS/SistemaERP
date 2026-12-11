@@ -5,10 +5,29 @@ import (
 	"crypto/tls"
 	"errors"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
+
+// installedLocalStartup applies the same scope to runtime and dependency preflight.
+func installedLocalStartup(goos string, prodLike bool, webDir, migrationDir string) bool {
+	return goos == "windows" && prodLike &&
+		strings.TrimSpace(webDir) != "" && strings.TrimSpace(migrationDir) != ""
+}
+
+// configureInstalledLocalRedisTransport shares the installed local runtime
+// policy with preflight. No retry or deadline changes are made here.
+func configureInstalledLocalRedisTransport(localStartup bool, opts *redis.Options) bool {
+	if !localStartup || opts == nil || !localRedisStartup(opts.Network, opts.Addr) {
+		return false
+	}
+	opts.ContextTimeoutEnabled = true
+	configureLocalRedisStartupDialer(opts)
+	configureLocalGarnetTransport(opts)
+	return true
+}
 
 // go-redis's default TLS dialer does not pass the request context into
 // tls.DialWithDialer. Preserve the configured certificate, hostname, TLS
@@ -29,8 +48,8 @@ func configureLocalRedisStartupDialer(opts *redis.Options) {
 	opts.Dialer = dialer.DialContext
 }
 
-// configureLocalGarnetTransport is called only by the installed Windows
-// production startup path. Limit the local TLS transport, not callers.
+// configureLocalGarnetTransport is called by installed Windows production
+// startup and preflight. Limit the local TLS transport, not callers.
 // Multiple simultaneous connections reproduced a persistent Garnet stall
 // in the native 16-worker contract; one connection passed with the same
 // deadlines, authentication and durable AOF settings.

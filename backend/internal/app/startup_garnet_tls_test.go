@@ -127,3 +127,68 @@ func TestLocalGarnetTransportScope(t *testing.T) {
 	}
 	configureLocalGarnetTransport(nil)
 }
+
+func TestInstalledLocalStartupScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, goos, web, migrations string
+		prod, want                  bool
+	}{
+		{"installed Windows", "windows", "web", "migrations", true, true},
+		{"Linux", "linux", "web", "migrations", true, false},
+		{"development", "windows", "web", "migrations", false, false},
+		{"API only", "windows", "", "migrations", true, false},
+		{"missing migrations", "windows", "web", " ", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := installedLocalStartup(tc.goos, tc.prod, tc.web, tc.migrations); got != tc.want {
+				t.Fatalf("installed scope = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestInstalledLocalRedisTransportPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, network, addr            string
+		installed, tls, local, bounded bool
+	}{
+		{"installed loopback TLS", "tcp", "127.0.0.1:6379", true, true, true, true},
+		{"installed IPv6 TLS", "tcp6", "[::1]:6379", true, true, true, true},
+		{"installed plaintext", "tcp", "localhost:6379", true, false, true, false},
+		{"remote TLS", "tcp", "cache.example.invalid:6379", true, true, false, false},
+		{"non-installed", "tcp", "localhost:6379", false, true, false, false},
+		{"non-TCP", "unix", "localhost:6379", true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := &redis.Options{
+				Addr: tc.addr, Network: tc.network,
+				PoolSize: 8, MaxActiveConns: 12,
+				Username: "synthetic", Password: "synthetic",
+				MaxRetries: -1, ReadTimeout: time.Second, DialTimeout: 2 * time.Second,
+			}
+			if tc.tls {
+				opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "localhost"}
+			}
+			originalTLS := opts.TLSConfig
+			if got := configureInstalledLocalRedisTransport(tc.installed, opts); got != tc.local {
+				t.Fatalf("local policy = %v, want %v", got, tc.local)
+			}
+			wantPool, wantActive := 8, 12
+			if tc.bounded {
+				wantPool, wantActive = 1, 1
+			}
+			if opts.ContextTimeoutEnabled != tc.local || (opts.Dialer != nil) != tc.bounded ||
+				opts.PoolSize != wantPool || opts.MaxActiveConns != wantActive ||
+				opts.TLSConfig != originalTLS || opts.Username != "synthetic" || opts.Password != "synthetic" ||
+				opts.MaxRetries != -1 || opts.ReadTimeout != time.Second || opts.DialTimeout != 2*time.Second {
+				t.Fatal("unexpected scope or change to existing transport security policy")
+			}
+			if originalTLS != nil && (originalTLS.InsecureSkipVerify || originalTLS.ServerName != "localhost") {
+				t.Fatal("TLS identity policy changed")
+			}
+		})
+	}
+	if configureInstalledLocalRedisTransport(true, nil) {
+		t.Fatal("nil options accepted")
+	}
+}
