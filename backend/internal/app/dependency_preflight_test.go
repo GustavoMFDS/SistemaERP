@@ -56,7 +56,7 @@ func TestDependencyPreflightDiagnosticBounded(t *testing.T) {
 		"redis-session-families",
 	} {
 		t.Run(phase, func(t *testing.T) {
-			err := &dependencyPreflightFailure{phase: phase, elapsed: 123*time.Millisecond, cause: secret}
+			err := &dependencyPreflightFailure{phase: phase, elapsed: 123 * time.Millisecond, cause: secret}
 			got, reason, elapsed := DependencyPreflightDiagnostic(fmt.Errorf("outer: %w", err))
 			if got != phase || reason != "rejected" || elapsed != 123 || !errors.Is(err, secret) {
 				t.Fatalf("unexpected diagnostic: %q %q %d", got, reason, elapsed)
