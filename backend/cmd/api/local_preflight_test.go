@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/example/sistemaemgo/internal/app"
+	"github.com/example/sistemaemgo/internal/config"
 )
 
 func TestParseStartupMode(t *testing.T) {
@@ -62,5 +66,27 @@ func TestPreflightFrontendBundle(t *testing.T) {
 	}
 	if err := preflightFrontendBundle(dir); err != nil {
 		t.Fatalf("rejected existing SPA: %v", err)
+	}
+}
+
+func TestDependencyCheckFailureLogReportsFixedPhase(t *testing.T) {
+	var output bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&output, nil))
+	err := app.CheckLocalDependencies(context.Background(), config.Config{
+		DatabaseURL: "postgres://%invalid-synthetic-secret",
+		RedisAddr:   "127.0.0.1:6379",
+	})
+	if err == nil {
+		t.Fatal("expected invalid configuration failure")
+	}
+	logDependencyCheckFailure(logger, err)
+	got := output.String()
+	for _, want := range []string{`"phase":"postgres-config"`, `"reason":"rejected"`, `"elapsed_ms":`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing fixed diagnostic field %q", want)
+		}
+	}
+	if strings.Contains(got, "synthetic-secret") || strings.Contains(got, "postgres://") || strings.Contains(got, "127.0.0.1") {
+		t.Fatal("dependency diagnostic leaked configuration")
 	}
 }
