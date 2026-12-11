@@ -182,3 +182,28 @@ func TestRateProbePoolEvidenceIsNumericAndSanitized(t *testing.T) {
 		t.Fatal("wrong stage emitted")
 	}
 }
+
+func TestDependencyPreflightPreservesRedisSubstage(t *testing.T) {
+	for _, mode := range []string{"consume-deadline", "rate-deadline", "rate-error"} {
+		t.Run(mode, func(t *testing.T) {
+			c := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1})
+			defer c.Close()
+			c.AddHook(&securityDiagnosticHook{mode: mode})
+			err := verifyRedisSecurityPrimitives(context.Background(), c)
+			if err == nil {
+				t.Fatal("expected probe rejection")
+			}
+			stage, reason := RedisSecurityDiagnostic(err)
+			wrapped := &dependencyPreflightFailure{
+				phase: "redis-atomic-security",
+				cause: fmt.Errorf("Redis atomic contract rejected: %w", err),
+			}
+			if gotStage, gotReason := RedisSecurityDiagnostic(wrapped); gotStage != stage || gotReason != reason || gotStage == "" {
+				t.Fatalf("substage lost: %q/%q", gotStage, gotReason)
+			}
+			if got := RedisSecurityPoolDiagnostic(wrapped); got != RedisSecurityPoolDiagnostic(err) {
+				t.Fatal("pool observation lost")
+			}
+		})
+	}
+}
