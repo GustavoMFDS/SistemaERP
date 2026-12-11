@@ -40,8 +40,16 @@ func parseStartupMode(args []string) (startupMode, error) {
 // code and fixed phase/reason labels, not underlying driver details.
 func logDependencyCheckFailure(logger *slog.Logger, err error) {
 	phase, reason, elapsedMS := app.DependencyPreflightDiagnostic(err)
-	logger.Error("local dependency check failed; diagnostic details suppressed",
-		slog.String("phase", phase), slog.String("reason", reason), slog.Int64("elapsed_ms", elapsedMS))
+	attrs := []any{slog.String("phase", phase), slog.String("reason", reason), slog.Int64("elapsed_ms", elapsedMS)}
+	if phase == "redis-atomic-security" || phase == "redis-session-families" {
+		if substage, subreason := app.RedisSecurityDiagnostic(err); substage != "" {
+			attrs = append(attrs, slog.String("substage", substage), slog.String("subreason", subreason))
+			if observation := app.RedisSecurityPoolDiagnostic(err); observation != "" {
+				attrs = append(attrs, slog.String("pool_observation", observation))
+			}
+		}
+	}
+	logger.Error("local dependency check failed; diagnostic details suppressed", attrs...)
 }
 
 // Validate a local UI bundle before opening the database or any listener.
