@@ -56,9 +56,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 		_ = telemetryShutdown(ctx)
 		return nil, startupFailure(StartupPostgresPool, err)
 	}
-	localStartup := runtime.GOOS == "windows" && cfg.IsProdLike() &&
-		strings.TrimSpace(os.Getenv("ESTERIUM_WEB_DIR")) != "" &&
-		strings.TrimSpace(os.Getenv("ESTERIUM_MIGRATIONS_DIR")) != ""
+	localStartup := installedLocalStartup(runtime.GOOS, cfg.IsProdLike(),
+		os.Getenv("ESTERIUM_WEB_DIR"), os.Getenv("ESTERIUM_MIGRATIONS_DIR"))
 	pgPing := pool.Ping
 	if localStartup && localPostgresStartup(&poolCfg.ConnConfig.Config) {
 		pgPing = func(ctx context.Context) error {
@@ -114,14 +113,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*App, err
 			_ = telemetryShutdown(ctx)
 			return nil, startupFailure(StartupRedisTLS, err)
 		}
-		retryLocalRedis := localStartup && localRedisStartup(opts.Network, opts.Addr)
-		if retryLocalRedis {
-			// Honor the request context deadline during local startup and
-			// subsequent operations. Keep existing TLS/auth configuration.
-			opts.ContextTimeoutEnabled = true
-			configureLocalRedisStartupDialer(opts)
-			configureLocalGarnetTransport(opts)
-		}
+		retryLocalRedis := configureInstalledLocalRedisTransport(localStartup, opts)
 		rdb = redis.NewClient(opts)
 		if cfg.OTelEnabled {
 			if err := redisotel.InstrumentTracing(rdb); err != nil {

@@ -45,11 +45,11 @@ $approved = @{
     DeviceType = 0
     Credential = 'BACKUP-PC\esteriumbackup'
     StructureVersion = 2
-    StructureSize = 180
+    StructureSize = 116
     Protocol = 0x20000
     MajorVersion = 3
     Flags = 0x8
-    ShareFlags = 0
+    ShareCapabilities = 0
     Attributes = 0x10
 }
 Assert-DedicatedBackupSmbConnection ([pscustomobject]$approved) $target $identity
@@ -61,8 +61,8 @@ foreach ($change in @(
     @{RemotePath='\\OTHER-PC\Esterium_Backup'}, @{RemotePath='\\BACKUP-PC\OtherShare'},
     @{LocalPath='X:'}, @{Status=2}, @{DeviceType=1}, @{Credential='ERP-LAB\operator'},
     @{Credential='BACKUP-PC\Guest'}, @{Credential='OTHER-PC\esteriumbackup'},
-    @{StructureVersion=1}, @{StructureSize=127}, @{Protocol=0x30000}, @{MajorVersion=2},
-    @{Flags=0}, @{Flags=0x9}, @{Flags=0xa}, @{ShareFlags=0x1}, @{ShareFlags=0x2},
+    @{StructureVersion=1}, @{StructureSize=115}, @{StructureSize=117}, @{StructureSize=180}, @{Protocol=0x30000}, @{MajorVersion=2},
+    @{Flags=0}, @{Flags=0x9}, @{Flags=0xa}, @{ShareCapabilities=0x8}, @{ShareCapabilities=0x18},
     @{Attributes=0x410}, @{Attributes=0x80}
 )) {
     $candidate = $approved.Clone()
@@ -71,4 +71,19 @@ foreach ($change in @(
 }
 Assert-Refused { Assert-DedicatedBackupSmbConnection $null $target $identity } 'missing session'
 Assert-Refused { Assert-DedicatedBackupSmbConnection ([pscustomobject]$approved) $target 'esteriumbackup' } 'unqualified identity'
+# Regression: exact layout and observed modern Windows 11 SMB 3.1.1 values.
+$native=[Esterium.BackupSmbProbe].GetNestedType('RemoteProtocolInfo',[Reflection.BindingFlags]::NonPublic)
+if ([Runtime.InteropServices.Marshal]::SizeOf([type]$native) -ne 116 -or
+    [Runtime.InteropServices.Marshal]::OffsetOf($native,'Flags').ToInt32() -ne 16 -or
+    [Runtime.InteropServices.Marshal]::OffsetOf($native,'ShareCapabilities').ToInt32() -ne 56) { throw 'Native SMB ABI mismatch.' }
+$physical=$approved.Clone()
+$physical.StructureVersion=4
+$physical.Flags=24
+$physical.ShareCapabilities=384
+Assert-DedicatedBackupSmbConnection ([pscustomobject]$physical) $target $identity
+foreach($change in @(@{Flags=16},@{Flags=25},@{Flags=26},@{ShareCapabilities=392})) {
+    $bad=$physical.Clone()
+    foreach($key in $change.Keys){$bad[$key]=$change[$key]}
+    Assert-Refused { Assert-DedicatedBackupSmbConnection ([pscustomobject]$bad) $target $identity } 'physical regression negative'
+}
 Write-Output 'PASS: approved workgroup SMB target and identity, encryption and destination refusals (pure policy fixtures).'
