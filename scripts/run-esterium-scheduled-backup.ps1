@@ -84,7 +84,7 @@ namespace Esterium {
         public uint Protocol;
         public ushort MajorVersion;
         public uint Flags;
-        public uint ShareFlags;
+        public uint ShareCapabilities;
         public uint Attributes;
     }
     public static class BackupSmbProbe {
@@ -94,14 +94,14 @@ namespace Esterium {
             public uint Status, DeviceType, RefCount, UseCount;
             public IntPtr UserName, DomainName;
         }
-        [StructLayout(LayoutKind.Explicit, Size=180)]
+        [StructLayout(LayoutKind.Explicit, Size=116)]
         private struct RemoteProtocolInfo {
             [FieldOffset(0)] public ushort Version;
             [FieldOffset(2)] public ushort Size;
             [FieldOffset(4)] public uint Protocol;
             [FieldOffset(8)] public ushort MajorVersion;
             [FieldOffset(16)] public uint Flags;
-            [FieldOffset(124)] public uint ShareFlags;
+            [FieldOffset(56)] public uint ShareCapabilities;
         }
         [StructLayout(LayoutKind.Sequential)]
         private struct FileAttributeTagInfo { public uint Attributes, ReparseTag; }
@@ -160,7 +160,7 @@ namespace Esterium {
             using (var file = CreateFileW(path + "\\", 0x80, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
                 if (file.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
                 RemoteProtocolInfo remote;
-                if (!GetFileInformationByHandleEx(file, 13, out remote, 180))
+                if (!GetFileInformationByHandleEx(file, 13, out remote, 116))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 FileAttributeTagInfo attributes;
                 if (!GetFileInformationByHandleEx(file, 9, out attributes, 8))
@@ -170,7 +170,7 @@ namespace Esterium {
                 result.Protocol = remote.Protocol;
                 result.MajorVersion = remote.MajorVersion;
                 result.Flags = remote.Flags;
-                result.ShareFlags = remote.ShareFlags;
+                result.ShareCapabilities = remote.ShareCapabilities;
                 result.Attributes = attributes.Attributes;
             }
             return result;
@@ -186,14 +186,14 @@ function Assert-DedicatedBackupSmbConnection($Connection,$Target,[string]$LocalI
     }
     $expectedPeer=$Target.Server+'\'+$parts[1]
     # FILE_REMOTE_PROTOCOL_INFO flags: privacy=8, offline=2, loopback=1.
-    # The SMB2 share flags at offset 124 exclude DFS and DFS_ROOT (bits 0/1).
+    # FILE_REMOTE_PROTOCOL_INFO.Smb2.Share.Capabilities at offset 56: DFS=8.
     if ($null -eq $Connection -or $Connection.RemotePath -ne $Target.Path -or
         -not [string]::IsNullOrEmpty($Connection.LocalPath) -or $Connection.Status -ne 0 -or
         $Connection.DeviceType -ne 0 -or $Connection.Credential -notin @($LocalIdentity,$expectedPeer) -or
-        $Connection.StructureVersion -lt 2 -or $Connection.StructureSize -lt 128 -or
-        $Connection.StructureSize -gt 180 -or $Connection.Protocol -ne 0x00020000 -or
+        $Connection.StructureVersion -lt 2 -or $Connection.StructureSize -ne 116 -or
+        $Connection.Protocol -ne 0x00020000 -or
         $Connection.MajorVersion -ne 3 -or ($Connection.Flags -band 0xB) -ne 0x8 -or
-        ($Connection.ShareFlags -band 0x3) -ne 0 -or ($Connection.Attributes -band 0x410) -ne 0x10) {
+        ($Connection.ShareCapabilities -band 0x8) -ne 0 -or ($Connection.Attributes -band 0x410) -ne 0x10) {
         throw 'Dedicated SMB connection failed identity, SMB 3.x encryption or redirection validation.'
     }
 }
